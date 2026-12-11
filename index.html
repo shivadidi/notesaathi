@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src blob:; connect-src 'self' https://generativelanguage.googleapis.com wss://generativelanguage.googleapis.com; frame-src https://www.youtube-nocookie.com; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="theme-color" content="#1c3f94">
+<meta name="description" content="Notes from any talk, class, recording or video, in the language you choose.">
+<title>SunLikh</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top no-print">
+  <a class="brand" href="#new">SunLikh</a>
+  <nav aria-label="Main">
+    <a href="#new">New</a>
+    <a href="#library">Library</a>
+    <a href="#settings">Settings</a>
+  </nav>
+</header>
+<main id="view"></main>
+<div id="toast" class="no-print" role="status" aria-live="polite"></div>
+<dialog id="ask" aria-labelledby="ask-text">
+  <form method="dialog">
+    <p id="ask-text"></p>
+    <div class="row">
+      <button value="no" class="plain">Cancel</button>
+      <button value="yes" class="danger" id="ask-yes"></button>
+    </div>
+  </form>
+</dialog>
+<noscript>SunLikh needs JavaScript.</noscript>
+<script type="module" src="js/app.js"></script>
+</body>
+</html>
