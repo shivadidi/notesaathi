@@ -1,7 +1,7 @@
 // Keeps a copy of the app so it opens without internet. The network copy is used first, so updates arrive at once.
-const CACHE = 'sunlikh-5';
-const FILES = ['./', 'style.css', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png',
-  ...['app', 'audio-worklet', 'gemini', 'import', 'live', 'markdown', 'notes', 'store'].map((f) => `js/${f}.js`)];
+const CACHE = 'sunlikh-7';
+const FILES = ['./', 'privacy.html', 'style.css', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png',
+  ...['app', 'audio-worklet', 'config', 'docx', 'gemini', 'import', 'live', 'markdown', 'notes', 'store'].map((f) => `js/${f}.js`)];
 
 self.addEventListener('install', (e) => e.waitUntil(caches.open(CACHE)
   .then((c) => c.addAll(FILES.map((f) => new Request(f, { cache: 'reload' }))))

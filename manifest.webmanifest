@@ -1,6 +1,10 @@
 {
-  "name": "SunLikh – listen and write notes",
-  "short_name": "SunLikh",
+  "name": "NoteSaathi – your notes companion",
+  "short_name": "NoteSaathi",
+  "id": "./",
+  "description": "Notes from any class, training, talk, recording or YouTube video, in the language you choose. Works with Hindi, English and mixed Hinglish.",
+  "categories": ["education", "productivity"],
+  "lang": "en",
   "description": "Notes from any talk, class, recording or video, in the language you choose.",
   "start_url": "./",
   "scope": "./",

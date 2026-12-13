@@ -120,3 +120,12 @@ dialog .row { justify-content: flex-end; }
   .no-print, .tabs { display: none !important; }
   main { max-width: none; padding: 0; }
 }
+
+/* help page, report form */
+a.button { display: inline-flex; align-items: center; min-height: 46px; padding: 8px 18px; border-radius: 8px; border: 1px solid var(--action); font-weight: 600; text-decoration: none; }
+a.button.plain { color: var(--action); }
+dialog.report { width: min(480px, calc(100vw - 32px)); max-width: none; }
+dialog.report select, dialog.report textarea { width: 100%; box-sizing: border-box; margin-bottom: 12px; }
+details { border-bottom: 1px solid var(--rule); padding: 12px 0; }
+summary { font-weight: 600; cursor: pointer; }
+details p { margin: 8px 0 0; }

@@ -1,6 +1,6 @@
-# SunLikh
+# NoteSaathi
 
-SunLikh (सुन-लिख, "listen and write") is a web app that listens to a class, talk, training, recording or YouTube video in any language, or a mix of languages, and writes notes in the language you choose. It uses Google's Gemini API on its free tier and has no server of its own.
+NoteSaathi (नोट साथी, "your notes companion") is a web app that listens to a class, talk, training, recording or YouTube video in any language, or a mix of languages, and writes notes in the language you choose. It uses Google's Gemini API on its free tier and has no server of its own.
 
 ## Set up (once per person and device)
 
@@ -18,6 +18,12 @@ SunLikh (सुन-लिख, "listen and write") is a web app that listens to a
 
 To get a saved note in another language, change **Notes language** on the note.
 
+**Save and send notes:** on a note, **Save or share** opens the phone's share menu with a Word file, to save it in Google Drive or send it by WhatsApp or Gmail. **Download Word** saves a .docx file, **Download text** a Markdown file, and **Print or save as PDF** a PDF.
+
+**No internet?** Recording carries on. When the connection comes back, NoteSaathi finishes the transcript and notes by itself, as long as it is open.
+
+**Help and reports:** the Help page answers common questions and has **Send feedback**. Each note has **Report a problem**, for notes that are wrong, offensive or in the wrong language. Reports go to the Google Form set in `js/config.js`, or by email to the address there.
+
 **Only the main speaker** (on the New screen, on by default) keeps the notes to the person giving the talk:
 
 - With **Listen**, the microphone's sound is cleaned before it is sent: hum, fans and hiss are filtered out, and sound much quieter than the speaker (people chatting further away, a TV, noise between sentences) is turned down. The speaker is never turned down, and the saved recording keeps everything that was heard.
@@ -31,12 +37,16 @@ To get a saved note in another language, change **Notes language** on the note.
 - Google requires users to be 18 or over, and does not allow free-tier apps to be offered in the EEA, UK or Switzerland.
 - Free limits are set by Google and can change. See yours at https://aistudio.google.com/rate-limit.
 - Notes, recordings and the key stay in the browser that made them. Clearing site data deletes them. There is no sync between devices, so download notes that matter.
-- On iPhone and iPad, add SunLikh to the Home Screen (Share, then Add to Home Screen) and open it from there. Safari can clear a website's saved data after 7 days without a visit; apps on the Home Screen are kept.
+- On iPhone and iPad, add NoteSaathi to the Home Screen (Share, then Add to Home Screen) and open it from there. Safari can clear a website's saved data after 7 days without a visit; apps on the Home Screen are kept.
 - Everything published under the same `yourname.github.io` address shares one browser storage area. Publish only pages you trust under that account.
-- Transcripts keep each language in its own script (Hindi in Devanagari, English in Latin letters), mark other speakers such as "Student:", and copy slides and screens exactly for videos. Notes of longer talks show the time of each topic so you can find it in the recording.
+- Transcripts keep each language in its own script (Hindi in Devanagari, English in Latin letters), name each speaker when "Only the main speaker" is off (Teacher and Student are reliable; two students may get the same name), and copy slides and screens exactly for videos. Notes of longer talks show the time of each topic so you can find it in the recording.
 - Long sessions are fine: a 1-hour class or a 3 to 4 hour training. Files are uploaded once (up to 2 GB) and read in 15-minute sections (20 for video), with short waits to stay inside the free per-minute limit. A 33-minute test recording took under a minute; a 4-hour one will take several minutes, and video longer.
 - Notes for sessions over about 75 minutes are written one hour at a time, then a title, summary and review questions for the whole session.
 - If the daily free limit runs out part way, what is finished is saved and a Continue button finishes the rest the next day.
+
+## Privacy policy
+
+`privacy.html` is the public privacy policy. Google Play asks for its web address: `https://<your-name>.github.io/<repository>/privacy.html`.
 
 ## Run it on a computer
 

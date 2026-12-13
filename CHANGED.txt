@@ -1,0 +1,18 @@
+Files to upload to GitHub (12 December 2026)
+
+Top folder of the repository (sunlikh):
+  index.html
+  manifest.webmanifest
+  privacy.html        (new)
+  README.md
+  style.css
+  sw.js
+
+Inside the js folder:
+  app.js
+  config.js           (new)
+  docx.js             (new)
+  gemini.js
+  import.js
+
+Also delete: js/x.txt.  and  icons/x.txt
