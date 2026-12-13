@@ -59,6 +59,9 @@ async function send(url, options) {
 
 const RETRYABLE = new Set(['minute', 'busy', 'offline']);
 
+// Why a request is being retried, for the status line.
+export const waitReason = (e) => ({ offline: 'No internet', busy: 'Google is busy' }[e?.kind] || 'Free limit reached');
+
 async function withRetry(work, { signal, onWait, tries = 4 } = {}) {
   for (let attempt = 1; ; attempt++) {
     try { return await work(); }

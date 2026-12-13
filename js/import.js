@@ -1,4 +1,4 @@
-import { ask, upload, removeUpload, sleep, MODELS, GeminiError } from './gemini.js';
+import { ask, upload, removeUpload, sleep, MODELS, GeminiError, waitReason } from './gemini.js';
 
 // Free-tier allowance per minute for the lighter model, with some room left. Audio costs
 // 32 tokens a second, video about 100.
@@ -118,7 +118,7 @@ const SCRIPTS = 'Write every word in the script its language normally uses, neve
 // Without focus, other people are labelled and kept.
 const OTHERS = (focus) => (focus
   ? 'Start every line, right after the time, with "Main:" when the main speaker is talking, or "Other:" for anyone or anything else: questions or remarks from the audience, side conversations, background voices, a TV or radio, phone calls and announcements. The main speaker is the person giving the talk, usually the one who speaks most and sounds clearest and closest. Use these two English words exactly, whatever language is spoken. Lines that only describe the screen count as "Main:".'
-  : 'When someone other than the main speaker talks (for example a student\'s question), start the line after the time with a short label such as "Student:".');
+  : 'When more than one person speaks, start each line, right after the time, with who is speaking: their name if it is said or shown (for example "Priya:"), otherwise their role if it is clear ("Teacher:", "Student:"), otherwise "Speaker 1:", "Speaker 2:" and so on. Give the same voice the same label every time. Listen to the voice itself: a different voice is a different person, so never reuse a name for a voice that does not sound the same. When only one person speaks, add no labels.');
 
 // Keeps the main speaker's lines and removes the "Main:" marks. A line without a mark belongs
 // to the same speaker as the line before it.
@@ -223,7 +223,7 @@ async function transcribeSections({ key, blob, mime, seconds, done, focus, signa
       const verb = isVideo ? 'Watching' : 'Transcribing';
       const label = whole ? (isVideo ? 'Watching the video' : 'Transcribing') : `${verb} part ${i + 1}${total ? ` of ${total}` : ''}`;
       onStatus(`${label}…`);
-      const onWait = (s) => onStatus(`${label}. Waiting ${s} seconds for the free limit…`);
+      const onWait = (s, e) => onStatus(`${label}. ${waitReason(e)}, trying again in ${s} seconds…`);
       let segments;
       try {
         segments = isVideo
@@ -252,7 +252,7 @@ async function runParts({ key, parts, done, focus, signal, onStatus, onPart }) {
   for (let i = done; i < parts.length; i++) {
     const label = parts.length > 1 ? `Transcribing part ${i + 1} of ${parts.length}` : 'Transcribing';
     onStatus(`${label}…`);
-    const onWait = (s) => onStatus(`${label}. Waiting ${s} seconds for the free limit…`);
+    const onWait = (s, e) => onStatus(`${label}. ${waitReason(e)}, trying again in ${s} seconds…`);
     await onPart(i, await transcribePart({ key, part: parts[i], focus, signal, onWait }));
   }
 }
@@ -383,7 +383,7 @@ export async function transcribeYouTube({ key, id, seconds, done = 0, focus = fa
     const end = total && i === total - 1 ? Math.ceil(seconds) : start + YOUTUBE_PART;
     const label = whole ? 'Watching the video' : `Watching part ${i + 1}${total ? ` of ${total}` : ''}`;
     onStatus(`${label}… This can take a few minutes.`);
-    const onWait = (s) => onStatus(`${label}. Waiting ${s} seconds for the free limit…`);
+    const onWait = (s, e) => onStatus(`${label}. ${waitReason(e)}, trying again in ${s} seconds…`);
     let segments;
     try {
       segments = await watch({ key, video, start, end, whole, focus, signal, onWait });

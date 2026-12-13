@@ -2,8 +2,10 @@ import * as store from './store.js';
 import { LiveCapture, testLive } from './live.js';
 import { transcribeFile, transcribeRecording, transcribeYouTube, youtubeId, youtubeInfo, wav } from './import.js';
 import { writeNotes, updateLiveNotes, titleOf, transcriptText, clock, LANGUAGES, languageLabel } from './notes.js';
-import { checkKey, upload, removeUpload, MODELS, GeminiError } from './gemini.js';
+import { checkKey, upload, removeUpload, MODELS, GeminiError, waitReason } from './gemini.js';
 import { render } from './markdown.js';
+import { toDocx } from './docx.js';
+import { CONFIG } from './config.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const view = $('#view');
@@ -96,11 +98,14 @@ async function runJob(note, work) {
   const abort = new AbortController();
   jobs.set(note.id, { status: 'Starting…', abort });
   note.error = '';
+  note.waitOnline = false;
   refresh(note.id);
   try { await work(abort.signal, (s) => setStatus(note.id, s)); }
   catch (e) {
     if (!abort.signal.aborted) console.error(e.kind || e.name, e.detail || e.message);
-    note.error = abort.signal.aborted ? 'Stopped. What was finished is saved.' : explain(e);
+    note.waitOnline = !abort.signal.aborted && (e.kind === 'offline' || !navigator.onLine);
+    note.error = abort.signal.aborted ? 'Stopped. What was finished is saved.'
+      : note.waitOnline ? 'No internet. Everything is saved, and NoteSaathi will continue by itself when the internet is back.' : explain(e);
   }
   jobs.delete(note.id);
   if (!note.deleted) await store.putNote(note);
@@ -116,7 +121,7 @@ async function writeInto(note, signal, onStatus) {
     key: store.getSettings().key, segments: note.segments, lang, focus: !!note.focus, signal, end: note.duration || 0,
     saved: note.draft?.lang === lang && note.draft.count === note.segments.length ? note.draft.parts : [],
     onSaved: async (parts) => { note.draft = { lang, count: note.segments.length, parts }; if (!note.deleted) await store.putNote(note); },
-    onWait: (s) => onStatus(`${label}. Waiting ${s} seconds for the free limit…`),
+    onWait: (s, e) => onStatus(`${label}. ${waitReason(e)}, trying again in ${s} seconds…`),
     onProgress: (i, n) => onStatus(`${label}, step ${i} of ${n}…`),
   });
   note.draft = null;
@@ -368,7 +373,7 @@ function showLive() {
 
 const STATES = {
   connecting: 'Connecting…', listening: 'Listening', paused: 'Paused', finishing: 'Finishing the last words…',
-  reconnecting: 'Connection lost. Still recording, and reconnecting…',
+  reconnecting: 'Connection lost. Still recording, and reconnecting. If the internet stays off, the notes are made from the recording when it is back.',
 };
 function drawState() {
   if (!live || !$('#state')) return;
@@ -499,8 +504,19 @@ async function noteActions(note, version, tab) {
     button('Copy', async () => {
       try { await navigator.clipboard.writeText(text()); toast('Copied.'); } catch { toast('The browser did not allow copying.'); }
     });
-    if (navigator.share) button('Share', () => navigator.share({ title: note.title, text: text() }).catch((e) => { if (e.name !== 'AbortError') toast('Sharing did not work. Use Copy instead.'); }));
-    button('Download', () => download(new Blob([text()], { type: 'text/markdown' }), `${note.title}.md`));
+    const name = `${note.title}${tab === 'transcript' ? ' (transcript)' : ''}`;
+    const word = () => new File([toDocx(text(), name)], `${safeName(name)}.docx`, { type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' });
+    if (navigator.share) {
+      // The phone's own share menu saves the Word file to Google Drive or sends it by WhatsApp or email.
+      button('Save or share', async () => {
+        try {
+          const file = word();
+          await navigator.share(navigator.canShare?.({ files: [file] }) ? { files: [file], title: note.title } : { title: note.title, text: text() });
+        } catch (e) { if (e.name !== 'AbortError') toast('Sharing did not work. Use Download Word instead.'); }
+      });
+    }
+    button('Download Word', () => download(word(), `${name}.docx`));
+    button('Download text', () => download(new Blob([text()], { type: 'text/markdown' }), `${name}.md`));
     button('Print or save as PDF', () => print());
   }
   button('Rename', () => renameNote(note));
@@ -510,6 +526,7 @@ async function noteActions(note, version, tab) {
       write();
     });
   }
+  if (text() && tab === 'notes') button('Report a problem', () => reportDialog({ about: note.title, content: text() }));
   button('Delete', async () => {
     if (!(await confirmAction(`Delete “${note.title}” with its transcript and recording? This cannot be undone.`, 'Delete'))) return;
     note.deleted = true;
@@ -570,9 +587,10 @@ function renameNote(note) {
   input.select();
 }
 
+const safeName = (name) => name.replace(/[\\/:*?"<>|]+/g, ' ').trim().slice(0, 120) || 'notes';
 function download(blob, name) {
   const url = URL.createObjectURL(blob);
-  el('a', { href: url, download: name.replace(/[\\/:*?"<>|]+/g, ' ').slice(0, 120) }).click();
+  el('a', { href: url, download: safeName(name) }).click();
   setTimeout(() => URL.revokeObjectURL(url), 60000);
 }
 
@@ -595,6 +613,69 @@ async function showLibrary() {
   const search = el('input', { type: 'search', placeholder: 'Search notes and transcripts', 'aria-label': 'Search', oninput: draw });
   view.replaceChildren(el('h1', {}, 'Library'), search, list, el('p', { class: 'soft' }, 'Notes are kept only in this browser on this device. Clearing the browser’s site data deletes them, so download the ones that matter.'));
   draw();
+}
+
+// ---------- Help, reports and feedback ----------
+// Reports go to the form set in config.js without leaving the app; otherwise to email.
+async function sendReport(text) {
+  if (CONFIG.reportForm && CONFIG.reportField) {
+    await fetch(CONFIG.reportForm, { method: 'POST', mode: 'no-cors', body: new URLSearchParams({ [CONFIG.reportField]: text.slice(0, 30000) }) });
+    return 'sent';
+  }
+  if (CONFIG.supportEmail) {
+    location.href = `mailto:${CONFIG.supportEmail}?subject=${encodeURIComponent('NoteSaathi report')}&body=${encodeURIComponent(text.slice(0, 1500))}`;
+    return 'email';
+  }
+  return 'none';
+}
+
+function reportDialog({ about = '', content = '', feedback = false } = {}) {
+  const reasons = feedback
+    ? ['An idea or request', 'Something does not work', 'Praise', 'Other']
+    : ['Offensive or harmful', 'Wrong or made up', 'Wrong language or script', 'Something is missing', 'Other'];
+  const reason = el('select', { id: 'report-reason' }, ...reasons.map((r) => el('option', {}, r)));
+  const details = el('textarea', { id: 'report-details', rows: 4, dir: 'auto', placeholder: feedback ? 'Tell us more' : 'What is wrong? (optional)' });
+  const include = el('input', { type: 'checkbox', id: 'report-include' });
+  const box = el('dialog', { class: 'report', 'aria-labelledby': 'report-title' });
+  const close = () => { box.close(); box.remove(); };
+  box.append(el('form', { method: 'dialog', onsubmit: async (e) => {
+    e.preventDefault();
+    const text = [
+      `${feedback ? 'Feedback' : 'Report'}: ${reason.value}`,
+      about ? `Note: ${about}` : '',
+      details.value.trim() ? `Details: ${details.value.trim()}` : '',
+      `App: NoteSaathi ${CONFIG.version} · ${navigator.userAgent}`,
+      include.checked && content ? `\n--- Notes ---\n${content}` : '',
+    ].filter(Boolean).join('\n');
+    const how = await sendReport(text).catch(() => 'failed');
+    close();
+    toast({ sent: 'Thank you. Your report was sent.', email: 'Your email app opened with the report. Press send there.', none: 'Reporting is not set up yet. Please tell the person who shared NoteSaathi with you.', failed: 'Sending did not work. Check the internet and try again.' }[how]);
+  } },
+  el('h2', { id: 'report-title' }, feedback ? 'Send feedback' : 'Report a problem with these notes'),
+  el('label', { htmlFor: 'report-reason' }, 'What is it about?'), reason,
+  el('label', { htmlFor: 'report-details' }, 'Details'), details,
+  content ? el('label', { class: 'check' }, include, el('span', {}, 'Include these notes so the problem can be checked')) : '',
+  el('div', { class: 'row' }, el('button', {}, 'Send'), el('button', { type: 'button', class: 'plain', onclick: close }, 'Cancel'))));
+  document.body.append(box);
+  box.showModal();
+}
+
+function showHelp() {
+  const q = (title, ...text) => el('details', {}, el('summary', {}, title), ...text.map((t) => el('p', {}, t)));
+  view.replaceChildren(
+    el('h1', {}, 'Help'),
+    q('How do I start?', 'Open Settings, paste your free Gemini key from Google AI Studio, tick the box and press Save and check. Each phone or laptop needs the key once.'),
+    q('Which sources work?', 'Listen: a person speaking in the room. Share: Zoom, Meet, Teams or a playing video on a laptop. Choose file: audio or video up to 2 GB. YouTube: public videos.'),
+    q('What does “Only the main speaker” do?', 'It leaves out background noise, other people chatting, a TV or announcements. Turn it off for a meeting or panel with several speakers; then the transcript names each speaker where it can.'),
+    q('How long can a class be?', 'Classes of an hour and trainings of 3 to 4 hours work. Long sessions are written hour by hour. If Google’s free daily limit runs out, press Continue the next day.'),
+    q('Does it work without internet?', 'Recording keeps going without internet. The notes are made automatically when the internet is back, as long as NoteSaathi is open.'),
+    q('How do I save to Google Drive or send by WhatsApp?', 'Open a note and press Save or share, then pick Drive, WhatsApp, Gmail or another app. Download Word saves a .docx file on this device.'),
+    q('My phone locked and the recording stopped.', 'Live notes need the screen on. For a locked phone, record with the phone’s voice recorder and add the file with Choose file.'),
+    q('Who can see my notes?', 'Your notes, recordings and key stay in this browser on this device. What you transcribe is sent to Google Gemini. On the free plan Google may use it to improve its products. NoteSaathi is for people aged 18 and over.'),
+    el('div', { class: 'row' },
+      el('button', { onclick: () => reportDialog({ feedback: true }) }, 'Send feedback'),
+      el('a', { class: 'button plain', href: 'privacy.html', target: '_blank', rel: 'noopener' }, 'Privacy policy')),
+  );
 }
 
 // ---------- Settings ----------
@@ -627,6 +708,7 @@ function showSettings() {
       toast('Key removed.');
     } }, 'Remove key'))),
     results,
+    el('p', { class: 'soft' }, el('a', { href: '#help' }, 'Help and feedback'), ' · ', el('a', { href: 'privacy.html', target: '_blank', rel: 'noopener' }, 'Privacy policy')),
     el('h2', {}, 'On your phone'),
     el('p', {}, 'Open this page in Chrome or Safari and choose “Add to Home screen”. Live notes need the screen on. If the phone must be locked, use its voice recorder and add the file here afterwards.'),
   );
@@ -664,7 +746,7 @@ function route() {
   });
   view.replaceChildren();
   if (hash.startsWith('#note-')) showNote(hash.slice(6));
-  else ({ '#library': showLibrary, '#settings': showSettings, '#live': showLive }[hash] || showNew)();
+  else ({ '#library': showLibrary, '#settings': showSettings, '#live': showLive, '#help': showHelp }[hash] || showNew)();
   scrollTo(0, 0);
 }
 
@@ -682,7 +764,22 @@ async function recoverInterrupted() {
 
 addEventListener('beforeunload', (e) => { if (live || jobs.size) e.preventDefault(); });
 addEventListener('hashchange', route);
+// Work that stopped for lack of internet continues by itself when the connection is back.
+async function resumeOffline() {
+  if (!navigator.onLine || !store.getSettings().key) return;
+  for (const stored of await store.listNotes()) {
+    if (!stored.waitOnline || jobs.has(stored.id) || live?.note.id === stored.id) continue;
+    const note = await loadNote(stored.id);
+    if (!note) continue;
+    if (note.status === 'new') processNote(note);
+    else if (note.lostAudio && note.hasAudio) transcribeAgain(note);
+    else if (!note.versions[note.lang]) runJob(note, (signal, onStatus) => writeInto(note, signal, onStatus));
+    else { note.waitOnline = false; await store.putNote(note); }
+  }
+}
+addEventListener('online', () => setTimeout(() => resumeOffline().catch(() => {}), 3000));
 await recoverInterrupted().catch((e) => toast(`Notes cannot be saved in this browser: ${explain(e)}`));
 navigator.storage?.persist?.().catch(() => {}); // asks the browser not to clear notes when space runs low
 route();
+resumeOffline().catch(() => {});
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
