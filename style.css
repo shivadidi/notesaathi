@@ -408,3 +408,14 @@ body.interpret-big .interpret-lines .heard { font-size: clamp(16px, 2vw, 24px); 
   .interpret-controls button { flex: 1 1 40%; padding-inline: 8px; }
   .interpret-controls #interpret-stop { margin: 0; }
 }
+
+/* The small window that stays on top of everything (js/float.js) */
+body.floating #capture-dock { display: none; }
+.float-window { display: grid; grid-template-columns: auto 1fr; grid-template-rows: 1fr auto; gap: 6px 10px; box-sizing: border-box; height: 100vh; padding: 8px 10px; overflow: hidden; }
+.float-window .buddy { width: 50px; height: 50px; align-self: center; box-sizing: border-box; box-shadow: none; }
+.float-window .buddy:hover { transform: none; }
+.float-text { min-width: 0; align-self: center; font-size: 14px; line-height: 1.35; }
+.float-text strong { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+.float-text p { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; margin: 0; color: var(--soft); }
+.float-buttons { grid-column: 1 / -1; display: flex; gap: 6px; }
+.float-buttons button { flex: 1 1 auto; min-height: 34px; padding: 4px 8px; font-size: 14px; }
