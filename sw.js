@@ -1,13 +1,15 @@
-// Keeps a copy of the app so it opens without internet. The network copy is used first, so updates arrive at once.
-const CACHE = 'sunlikh-7';
-const FILES = ['./', 'privacy.html', 'style.css', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png',
-  ...['app', 'audio-worklet', 'config', 'docx', 'gemini', 'import', 'live', 'markdown', 'notes', 'store'].map((f) => `js/${f}.js`)];
+// Keeps a copy of the app so it opens without internet. Updates wait for user confirmation while the app is open.
+const CACHE = 'notesaathi-27';
+const FILES = ['./', 'privacy.html', 'terms.html', 'style.css', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png',
+  ...['app', 'audio-worklet', 'config', 'demo', 'docx', 'extension', 'gemini', 'icons', 'import', 'interpret', 'interpreter', 'live', 'markdown', 'notes', 'soniox', 'store'].map((f) => `js/${f}.js`)];
 
 self.addEventListener('install', (e) => e.waitUntil(caches.open(CACHE)
   .then((c) => c.addAll(FILES.map((f) => new Request(f, { cache: 'reload' }))))
-  .then(() => self.skipWaiting())));
+  ));
+self.addEventListener('message', (e) => { if (e.data === 'SKIP_WAITING') self.skipWaiting(); });
 self.addEventListener('activate', (e) => e.waitUntil(caches.keys()
-  .then((keys) => Promise.all(keys.filter((k) => /^(sunlikh|ai-notes)-\d+$/.test(k) && k !== CACHE).map((k) => caches.delete(k))))
+  // Also removes copies kept by the app's earlier names (SunLikh, AI Notes), so no old code lingers.
+  .then((keys) => Promise.all(keys.filter((k) => /^(sunlikh|ai-notes|notesaathi)-\d+$/.test(k) && k !== CACHE).map((k) => caches.delete(k))))
   .then(() => self.clients.claim())));
 self.addEventListener('fetch', (e) => {
   if (e.request.method !== 'GET' || new URL(e.request.url).origin !== location.origin) return;

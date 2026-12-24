@@ -11,46 +11,58 @@
 <header class="top"><a class="brand" href="./">NoteSaathi</a></header>
 <main id="view">
 <h1>Privacy policy</h1>
-<p class="soft">Last updated: 12 December 2026</p>
+<p class="soft">Last updated: 23 December 2026</p>
 
 <p>NoteSaathi makes notes from classes, trainings, talks, recordings and YouTube videos. This page explains what happens to your information.</p>
 
 <h2>What stays on your device</h2>
 <ul>
-  <li>Your notes, transcripts and recordings are saved only in the browser or app on your own device. NoteSaathi has no server and no user accounts, and we cannot see them.</li>
-  <li>Your Gemini key is saved on your device and sent only to Google.</li>
-  <li>Clearing the browser's data or removing the app deletes them. There is no copy elsewhere unless you download or share it.</li>
+  <li>Your notes, transcripts and recordings are saved in this browser on your device. Live Notes keeps only the words: no sound is saved unless you turn on “Keep a recording of the sound”. A kept recording stays in this browser until you delete it on the note. The published default configuration has no NoteSaathi account or backend proxy. Selected live audio, files, video links, and transcript text are sent to Google Gemini for processing. The two built-in demo sessions are synthetic, pre-processed text fixtures; they contain no audio and are not uploaded.</li>
+  <li>Your Gemini key is saved in this browser's local storage and sent to Google for direct API requests. After a successful check, the app asks your browser to save a copy in its password manager. It is saved there only if you agree, and your browser may then sync it to your other devices. “Remove key” in Settings deletes the app's copy; delete the other one in your browser's password settings.</li>
+  <li>Clearing this site's browser data deletes the local copy. A copy may also be temporarily held by Google when you upload a file; deletion is attempted after processing, and Google's retention terms apply.</li>
+  <li>Workspace JSON export contains note text, transcripts, settings attached to notes, and summaries, but not the Gemini key or saved audio. Imported backups are stored locally as new sessions. Keep exported files somewhere private.</li>
 </ul>
 
 <h2>What is sent to Google</h2>
 <ul>
-  <li>To make transcripts and notes, the sound, video or YouTube link you choose, and the text made from it, are sent directly from your device to Google's Gemini service, using your own key.</li>
+  <li>To make transcripts, notes and live translations, the sound, video or YouTube link you choose, and the text made from it, are sent directly from your device to Google's Gemini service, using your own key. File uploads are temporary; the app attempts to delete uploaded files after processing. Google's retention and deletion terms apply.</li>
   <li>Google's own terms and privacy policy apply to this. On Google's free plan, Google may use what is sent to improve its products, and people at Google may read it. Do not use NoteSaathi for confidential or sensitive talks.</li>
   <li>Google's terms: <a href="https://ai.google.dev/gemini-api/terms">ai.google.dev/gemini-api/terms</a>. Google's privacy policy: <a href="https://policies.google.com/privacy">policies.google.com/privacy</a>.</li>
 </ul>
 
+<h2>What is sent to Soniox, only if you choose it</h2>
+<ul>
+  <li>Google turns live speech into words unless you choose Soniox in Settings and paste your own Soniox key. Then the live sound goes directly from your device to Soniox, a company in the United States, and not to Google. The words still go to Google Gemini, which writes the notes. If Soniox refuses the key, its balance is used up or it cannot be reached, the app tells you and sends the live sound to Google instead.</li>
+  <li>Your Soniox key is saved in this browser's local storage and sent only to Soniox. “Remove Soniox key” in Settings deletes it.</li>
+  <li>Soniox says it does not store live sound or transcripts and does not use them to train its models. Its privacy policy: <a href="https://soniox.com/policies/privacy-policy">soniox.com/policies/privacy-policy</a>.</li>
+</ul>
+
 <h2>Microphone and screen sharing</h2>
-<p>NoteSaathi uses the microphone, or the sound of a shared tab or screen, only while you are recording, and only after you allow it. You can stop at any time.</p>
+<p>The NoteSaathi Chrome extension listens only to the tab on which you click its icon, from that click until you press Stop, close the tab or close the panel. It reads that tab's title to name the note, and nothing else on the page. Its notes and key are kept in the extension on this device, separately from the website. Everything else on this page applies to it too.</p>
+<p>NoteSaathi uses the microphone or shared tab/screen audio during a real-time capture after browser permission. Dictation streams microphone audio for live transcription, but saves no local audio; the transcript remains ephemeral until you copy or save it. Live Notes streams the sound to Google Gemini, or to Soniox if you chose it, for transcription and keeps only the words. With “Keep a recording of the sound” turned on, it also saves the sound locally. With Computer sound you can choose to add your microphone, so your own voice in a call is included. After a note ends, the browser's share stays open so that the next note need not ask again; nothing is listened to or sent between notes, and Stop sharing or closing the app ends it. Stop capture at any time. The browser app does not listen while closed or before you start a capture.</p>
 
 <h2>Reports and feedback</h2>
-<p>If you send a report or feedback, we receive what you write, the type of device and browser, and, only if you tick the box, the notes the report is about. We use this only to fix problems and improve NoteSaathi, and delete it when it is no longer needed.</p>
+<p>If you send a report or feedback, the form configured in the app (currently Google Forms) receives what you write, your device/browser type, and, only if you tick the box, the notes the report is about. The form provider's privacy and retention terms apply. Do not include sensitive information.</p>
 
 <h2>What we do not do</h2>
 <ul>
   <li>No advertising, no tracking and no analytics.</li>
-  <li>We do not sell or share your information.</li>
+  <li>We do not sell personal information. Selected content is shared with Google Gemini, and live sound with Soniox if you chose it, to provide the feature; optional reports are sent to the configured Google Form.</li>
 </ul>
+<h2>Optional operator proxy</h2>
+<p>The published configuration currently uses your Gemini key and sends requests directly to Google. An operator may configure a Gemini-compatible proxy endpoint instead. When enabled, selected audio and text are sent to that operator's service and may then be forwarded to Google. The operator controls authentication, logging, retention, and hosting; review that deployment's separate privacy terms before use. This page must be updated before a proxy deployment is offered publicly.</p>
 
 <h2>Age</h2>
 <p>NoteSaathi is for people aged 18 and over, as required by Google's Gemini terms. It is not meant for children.</p>
 
 <h2>Recording other people</h2>
-<p>Ask before you record people. You are responsible for having permission to record and to send recordings to Google.</p>
+<p>Ask before you record people. You are responsible for having permission to record and to send recordings to Google or Soniox. See the <a href="terms.html">terms and disclaimers</a>.</p>
 
 <h2>Changes and contact</h2>
 <p>If this policy changes, the new version is posted on this page with a new date. For questions, use “Send feedback” on the Help page in the app.</p>
 
 <p><a href="./">Back to NoteSaathi</a></p>
+<p class="soft">Copyright © 2026 Vishwanath Zunjar. All rights reserved. This notice covers original NoteSaathi materials; third-party materials remain with their respective rights holders.</p>
 </main>
 </body>
 </html>
