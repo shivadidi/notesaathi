@@ -12,6 +12,7 @@ let run = null; // the interpretation going on, or the last one until it is clos
 let app = null; // what the page gives: {view, store, toast, explain, needKey, busy, keepAwake, save, changed}
 
 export const interpreting = () => !!run?.running;
+export const interpreterFinishing = () => !!run?.finishing;
 
 function el(tag, props = {}, ...children) {
   const node = document.createElement(tag);
@@ -137,8 +138,9 @@ async function start(button) {
   const c = choices();
   button.disabled = true;
   let stream;
+  const opened = await app.floatForWork?.();
   try { stream = await openSource(c); }
-  catch (e) { app.toast(app.explain(e)); button.disabled = false; return; }
+  catch (e) { if (opened) app.closeFloat(); app.toast(app.explain(e)); button.disabled = false; return; }
   const talk = c.mode === 'talk';
   const lanes = talk ? [{ lang: c.theirs, pan: c.out === 'buds' ? -1 : 0 }, { lang: c.mine, pan: c.out === 'buds' ? 1 : 0 }] : [{ lang: c.to }];
   run = { c, talk, lanes, stream, lines: [], open: null, interim: '', state: 'connecting', message: '', running: true, paused: false, level: 0, began: Date.now(), speak: !(talk && c.out === 'text') };
@@ -272,11 +274,13 @@ async function failed(session, error) {
   drawState();
 }
 
+export { stop as stopInterpreter };
 function stop() {
   if (!run?.running || run.finishing) return;
   run.finishing = true;
   run.engine?.stop();
   drawState();
+  app.changed();
 }
 
 function ended(session) {

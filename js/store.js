@@ -56,8 +56,9 @@ export async function getAudioParts(noteId) {
 // keepRecording: Live Notes saves the sound only when asked. mixMic: with Computer sound, also
 // listen to the microphone (the user's own voice in a Meet or Zoom call).
 // liveService: 'google' or 'soniox' (paid, with the user's own sonioxKey) turns live speech into words.
+// floatIcon: a small window stays on top of other apps while the app listens (js/float.js).
 // pendingKey: a pasted key kept safe until the 18+ conditions are ticked. It is never used.
-const DEFAULTS = { key: '', pendingKey: '', lang: '', accepted: false, mainOnly: false, style: 'topics', micId: '', keepRecording: false, mixMic: false, liveSource: '', liveService: 'google', sonioxKey: '' };
+const DEFAULTS = { key: '', pendingKey: '', lang: '', accepted: false, mainOnly: false, style: 'topics', micId: '', keepRecording: false, mixMic: false, liveSource: '', liveService: 'google', sonioxKey: '', floatIcon: true };
 const SETTINGS = 'notesaathi-settings';
 // Settings saved under the app's earlier names are moved once, so saved keys are not lost.
 try {

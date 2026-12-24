@@ -5,7 +5,8 @@ import { transcribeFile, transcribeRecording, transcribeYouTube, youtubeId, yout
 import { writeNotes, updateLiveScribe, askAboutTalk, askAcrossSessions, catchUp, shortSummary, summarizeText, summarizeTranscript, hasUsableSpeech, enoughSpeech, speechLetters, CATCH_UP_MINUTES, titleOf, transcriptText, clock, LANGUAGES, languageLabel } from './notes.js';
 import { checkKey, upload, removeUpload, MODELS, GeminiError, waitReason } from './gemini.js';
 import { render } from './markdown.js';
-import { showInterpreter, interpreting } from './interpreter.js';
+import { showInterpreter, interpreting, interpreterFinishing, stopInterpreter } from './interpreter.js';
+import { canFloat, floating, setUpFloat, openFloat, closeFloat, floatForWork, floatNotice, drawFloat } from './float.js';
 import { toDocx } from './docx.js';
 import { CONFIG } from './config.js';
 import { DEMOS, DEMO_ANSWERS } from './demo.js';
@@ -45,6 +46,7 @@ function toast(text) {
   t.classList.add('on');
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => t.classList.remove('on'), 4500);
+  floatNotice(text);
 }
 
 function confirmAction(text, yes) {
@@ -149,7 +151,45 @@ function updateCaptureDock() {
   buddy.setAttribute('aria-label', live ? 'Go back to the notes being taken' : dictationSession?.running ? 'Go back to dictation' : interpreting() ? 'Go back to the interpreter' : 'Start notes or dictation');
   buddy.classList.toggle('is-listening', buddyBusy());
   if (buddyBusy()) openBuddy(false);
+  $('#dock-float').hidden = !canFloat;
+  const again = $('#float-again');
+  if (again) again.hidden = !canFloat || floating();
+  drawFloat();
 }
+// What the small always-on-top window shows and does.
+let dictationDone = null; // a finished dictation the user has moved on from
+let lastTalk = null; // the talk that just ended, until the small window has offered its notes
+const FLOAT_SAYS = { connecting: 'Connecting…', paused: 'Paused', finishing: 'Finishing the last words…', 'no-speech': 'I hear almost no sound', 'no-words': 'I hear sound, but no words yet', reconnecting: 'Connection lost. Reconnecting…' };
+setUpFloat({
+  on: () => store.getSettings().floatIcon,
+  changed: updateCaptureDock,
+  state: () => {
+    const talk = live || (dictationSession?.running ? dictationSession : null);
+    if (talk) {
+      const segments = live ? live.note.segments : talk.segments;
+      const stopping = talk.state === 'finishing' || !!talk.finishing;
+      return { busy: true, stopping, words: talk.interim || segments.at(-1)?.text || '',
+        says: FLOAT_SAYS[stopping ? 'finishing' : talk.state] || (talk.state === 'recording-only' ? talk.message : live ? (live.note.keepAudio ? 'Taking notes, and recording' : 'I’m taking notes…') : 'I’m typing what you say…') };
+    }
+    if (interpreting()) return { busy: true, stopping: interpreterFinishing(), says: interpreterFinishing() ? FLOAT_SAYS.finishing : 'I’m interpreting…' };
+    if (lastTalk) return { ready: true, says: jobs.has(lastTalk.id) ? 'Writing your notes…' : lastTalk.status === 'ready' && !lastTalk.error ? 'Your notes are ready' : 'Your words are saved' };
+    if (dictationSession?.segments.length && dictationSession !== dictationDone) return { ready: true, says: 'Dictation finished' };
+    return { says: 'Where is the talk?' };
+  },
+  start: (kind) => {
+    if (needKey()) { window.focus(); return; }
+    if (kind === 'dictation') startDictation(); else startLive(kind);
+  },
+  stop: () => { if (live) live.capture.stop(); else if (dictationSession?.running) finishDictation(dictationSession); else stopInterpreter(); },
+  open: () => {
+    if (live) location.hash = '#live';
+    else if (dictationSession?.running) location.hash = '#dictation';
+    else if (interpreting()) location.hash = '#interpret';
+    else if (lastTalk) location.hash = `#note-${lastTalk.id}`;
+    else if (dictationSession?.segments.length) location.hash = '#dictation';
+  },
+  again: () => { lastTalk = null; if (!dictationSession?.running) dictationDone = dictationSession; drawFloat(); },
+});
 function openBuddy(open) {
   $('#dock-menu').hidden = !open;
   $('#dock-buddy').setAttribute('aria-expanded', String(open));
@@ -165,6 +205,7 @@ $('#dock-buddy').addEventListener('click', () => {
 });
 $('#dock-dictation').addEventListener('click', () => { openBuddy(false); if (dictationSession) location.hash = '#dictation'; else startDictation(); });
 $('#dock-notetaker').addEventListener('click', () => { openBuddy(false); chooseAndStart(); });
+$('#dock-float').addEventListener('click', async () => { openBuddy(false); if (!await openFloat() && !floating()) toast(inExtension ? 'The small window does not work from this side panel. Use the NoteSaathi website for it.' : 'This browser did not allow the small window here.'); });
 document.addEventListener('pointerdown', (e) => { if (!e.target.closest?.('#capture-dock')) openBuddy(false); });
 $('#capture-dock').addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('#dock-menu').hidden) { openBuddy(false); $('#dock-buddy').focus(); } });
 if (!localStorage.getItem('notesaathi-buddy')) {
@@ -226,6 +267,7 @@ async function runJob(note, work) {
   jobs.delete(note.id);
   if (!note.deleted) await store.putNote(note);
   refresh(note.id);
+  drawFloat();
 }
 
 async function writeInto(note, signal, onStatus) {
@@ -492,6 +534,7 @@ function showNew() {
   const liveSettings = el('div', { class: 'mode-panel live-settings' },
     setting('keepRecording', 'Keep a recording of the sound', 'Off: only the words are kept. On: the sound is saved on this device, to play back or transcribe again.'),
     canShare ? el('label', {}, 'When I press Live Notes', sourcePref()) : '',
+    canFloat && !inExtension ? setting('floatIcon', 'Keep a small window on top', 'While it listens, NoteSaathi stays in view when you minimize the browser or use another app.') : '',
     canShare ? setting('mixMic', 'With Computer sound, also use my microphone', 'For Meet or Zoom calls, so your own voice is in the notes too.') : '');
   const updateMode = () => {
     const v = mode.value;
@@ -549,8 +592,10 @@ async function startDictation() {
   if (dictationSession?.running) { location.hash = '#dictation'; return; }
   if (needKey()) return;
   let stream;
+  const opened = await floatForWork();
   try { stream = await LiveCapture.openMicrophone(false, store.getSettings().micId); }
-  catch (e) { toast(explain(e)); return; }
+  catch (e) { if (opened) closeFloat(); toast(explain(e)); return; }
+  lastTalk = null;
   const capture = new LiveCapture(store.getSettings().key, { focus: false, recording: false, soniox: sonioxInUse() });
   const session = dictationSession = { capture, stream, segments: [], interim: '', state: 'connecting', running: true };
   const on = (name, fn) => capture.addEventListener(name, (e) => fn(e.detail));
@@ -574,6 +619,7 @@ async function startDictation() {
 }
 
 function drawDictation() {
+  drawFloat();
   const session = dictationSession;
   if (!session || !$('#dictation-session-status')) return;
   const status = session.running
@@ -660,7 +706,7 @@ async function finishDictation(session) {
 
 // The Interpreter has its own file; this is what it needs from the page.
 const openInterpreter = () => showInterpreter({
-  view, store, toast, explain, needKey,
+  view, store, toast, explain, needKey, floatForWork, closeFloat,
   busy: () => {
     if (!live && !dictationSession?.running) return false;
     toast(live ? 'Stop Live Notes first.' : 'Finish Dictation first.');
@@ -810,10 +856,11 @@ async function startLive(type, recording = store.getSettings().keepRecording, ta
   if (dictationSession?.running) { toast('Finish the active dictation before starting Live Notes.'); location.hash = '#dictation'; return; }
   if (needKey()) return;
   let stream, title;
+  const opened = await floatForWork(); // needs the click, so it comes before the browser's own questions
   // The sound itself is cleaned only for the microphone: shared computer sound is already clean.
   const focusSound = type === 'mic' && store.getSettings().mainOnly;
   try { stream = await (type === 'mic' ? LiveCapture.openMicrophone(focusSound, store.getSettings().micId) : tab ? tabSound(tab === true ? null : tab).then((t) => { title = t.title; return t.stream; }) : computerSound()); }
-  catch (e) { toast(explain(e)); return; }
+  catch (e) { if (opened) closeFloat(); toast(explain(e)); return; }
   const micName = type === 'mic' ? micLabel(stream) : '';
   // For a Meet or Zoom call the shared tab has the others' voices; the microphone adds yours.
   let extra = null;
@@ -830,6 +877,7 @@ async function startLive(type, recording = store.getSettings().keepRecording, ta
   const capture = new LiveCapture(store.getSettings().key, { focus: focusSound, recording, soniox: sonioxInUse() });
   const session = { note, capture, type, micName, interim: '', state: 'connecting', message: '', usedSegments: 0, notesAt: 0, level: 0, saves: [], notesState: 'waiting', scribeState: note.liveScribe || { summary: '', keyPoints: [], decisionsNumbers: [], actionItems: [], openQuestions: [] } };
   live = session;
+  lastTalk = null;
   drawShare();
   updateCaptureDock();
   // Other tabs check this lock before treating the note as interrupted.
@@ -927,6 +975,7 @@ async function endLive(session, lostAudio) {
   if (lostAudio && !note.hasAudio) note.gap = 'Some sound was not turned into words (the connection dropped or the device was busy), and without a recording it cannot be transcribed again.';
   note.status = 'transcribed';
   live = null;
+  lastTalk = note;
   drawShare();
   updateCaptureDock();
   await store.putNote(note);
@@ -1017,6 +1066,7 @@ function showLive() {
         el('div', { class: 'live-action-status' }, el('span', { id: 'state', class: 'lane-state', role: 'status', 'aria-live': 'polite' }),
           el('span', {}, live.note.keepAudio ? 'Recording is kept' : 'Recording not kept')),
         el('div', { class: 'livebar buttons' },
+          el('button', { class: 'plain', id: 'float-again', hidden: !canFloat || floating(), title: 'A small window that stays in view when you minimize the browser', onclick: () => openFloat() }, 'Keep on top'),
           el('button', { class: 'plain', id: 'pause', onclick: () => live?.capture.setPaused(!live.capture.paused) }, 'Pause'),
           el('button', { id: 'stop', onclick: () => live?.capture.stop() }, 'Stop'))),
       askPanel(live.note, { isLive: true })),
@@ -1055,6 +1105,7 @@ const STATES = {
   reconnecting: 'Connection lost. Still recording, and reconnecting. If the internet stays off, the notes are made from the recording when it is back.',
 };
 function drawState() {
+  drawFloat();
   if (!live || !$('#state')) return;
   const banner = $('#state');
   banner.textContent = live.state === 'recording-only'
@@ -1102,6 +1153,7 @@ function drawMeter() {
   }
 }
 function drawLines() {
+  drawFloat();
   const list = $('#lines');
   if (!live || !list) return;
   const { segments } = live.note;
@@ -1555,6 +1607,7 @@ function showHelp() {
     q('What are the two kinds of notes?', 'Summary by topic groups what was said under clear headings and ends with next steps. Study notes explain terms and tasks. You can switch between them on any note.'),
     inExtension ? q('How do I take notes from a video or call?', 'Open it in a Chrome tab and click the NoteSaathi icon at the top right of Chrome. Notes start in this panel. Keep the panel open, and press Stop when you have finished. For the Zoom or Teams app, use Computer sound on the Home page.') : '',
     q('Why does the browser ask what to share?', 'For your safety, browsers never let a website listen to other tabs without asking. NoteSaathi asks once: after that, new notes use the same share until you press Stop sharing or close NoteSaathi. To move to another video, open it in the same tab, or press “Share this tab instead” at the top of the other tab. A YouTube link pasted on the Home page needs no sharing.'),
+    inExtension ? '' : q('Can I minimize the window while it takes notes?', 'Yes, in Chrome and Edge on a computer. When you start, a small NoteSaathi window opens and stays on top of everything. It shows the newest words and has a Stop button. To open it yourself, tap the notebook at the bottom right and choose Stay on top. Minimize the main window, but do not close it: closing it stops the notes. You can turn this off with “Keep a small window on top”.'),
     q('What does the Interpreter do?', 'It translates while someone is speaking. “Listen to a speaker” gives you a voice and text in your language, from the room or from a call or video on this computer. “Talk with someone” translates both ways between two people. More than 80 languages have a voice; other languages appear as text, and rare ones can contain more mistakes. It uses Google’s service and saves nothing unless you press Save to my notes.'),
     q('Is a recording kept?', 'Not unless you ask. Live Notes keeps only the words. Turn on “Keep a recording of the sound” under More capture options to save the sound on this device, so you can play it or transcribe it again later. Dictation never saves sound.'),
     q('Can I make notes without recording?', 'Yes. Dictation saves no sound. You can also open More capture options, choose Paste/Import transcript, and paste or type your text.'),
@@ -1682,7 +1735,7 @@ function showSettings() {
       el('label', { htmlFor: 'vocabulary' }, 'One term per line or comma-separated'), vocabulary),
     el('section', { class: 'settings-extra' }, el('h2', {}, 'Connection health'),
       el('p', { class: 'soft' }, proxy ? 'Check that the configured proxy can reach the required Gemini services.' : 'Check the saved Gemini key, live connection, and file upload path.'),
-      el('button', { type: 'button', class: 'plain', disabled: !proxy && !s.key, onclick: async (e) => { e.currentTarget.disabled = true; await runChecks(proxy ? '' : s.key, results); e.currentTarget.disabled = false; } }, 'Run health check')),
+      el('button', { type: 'button', class: 'plain', disabled: !proxy && !s.key, onclick: async (e) => { const button = e.currentTarget; button.disabled = true; await runChecks(proxy ? '' : s.key, results); button.disabled = false; } }, 'Run health check')),
     results,
     el('p', { class: 'soft' }, el('a', { href: '#help' }, 'Help and feedback'), ' · ', el('a', { href: 'privacy.html', target: '_blank', rel: 'noopener' }, 'Privacy policy'), ' · ', el('a', { href: 'terms.html', target: '_blank', rel: 'noopener' }, 'Terms and disclaimers')),
     el('h2', {}, 'On your phone'),
