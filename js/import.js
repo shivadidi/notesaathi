@@ -1,4 +1,5 @@
 import { ask, upload, removeUpload, sleep, MODELS, GeminiError, waitReason } from './gemini.js';
+import { hasUsableSpeech } from './notes.js';
 
 // Free-tier allowance per minute for the lighter model, with some room left. Audio costs
 // 32 tokens a second, video about 100.
@@ -8,7 +9,9 @@ const PART = 30 * 60;
 // A file is uploaded once and then read in sections, so its length is limited only by
 // Google's 2 GB per file and the daily allowance. Sections keep each answer short enough
 // to come back complete, also for languages that need many tokens per word.
-const AUDIO_SECTION = 15 * 60;
+// Short enough to show rolling notes while a long file is still being read, long enough that a
+// 4-hour training needs about 50 requests, not 240, of the free daily limit.
+const AUDIO_SECTION = 10 * 60;
 const VIDEO_SECTION = 20 * 60;
 const MAX_UPLOAD = 2e9;
 const YOUTUBE_PART = 25 * 60;
@@ -26,6 +29,20 @@ export function mimeOf(blob, name = '') {
   if (type.startsWith('video/')) return type;
   if (ALIASES[type] || DIRECT.has(type)) return ALIASES[type] || type;
   return AUDIO_TYPES[ext] || VIDEO_TYPES[ext] || type;
+}
+
+export function parseTranscriptText(text) {
+  const segments = [];
+  for (const raw of String(text || '').replace(/\r/g, '').split('\n')) {
+    const line = raw.trim();
+    if (!line) continue;
+    const stamp = /^\[(?:(\d+):)?(\d{1,2}):(\d{2})\]\s*(.*)$/.exec(line);
+    if (stamp) {
+      const body = stamp[4].trim();
+      if (body) segments.push({ t: (Number(stamp[1] || 0) * 3600) + Number(stamp[2]) * 60 + Number(stamp[3]), text: body });
+    } else segments.push({ t: null, text: line });
+  }
+  return segments;
 }
 
 class Pacer {
@@ -52,7 +69,13 @@ function durationOf(blob, isVideo) {
     const done = (v) => { clearTimeout(timer); URL.revokeObjectURL(url); resolve(Number.isFinite(v) ? v : 0); };
     const timer = setTimeout(() => done(0), 8000);
     el.preload = 'metadata';
-    el.onloadedmetadata = () => done(el.duration);
+    el.onloadedmetadata = () => {
+      if (el.duration !== Infinity) return done(el.duration);
+      // Recordings made in a browser do not state their length. Jumping far past the end makes
+      // the player find it.
+      el.ondurationchange = () => { if (Number.isFinite(el.duration)) done(el.duration); };
+      el.currentTime = 1e9;
+    };
     el.onerror = () => done(0);
     el.src = url;
   });
@@ -67,6 +90,25 @@ export function wav(samples) {
   view.setUint16(32, 2, true); view.setUint16(34, 16, true);
   str(36, 'data'); view.setUint32(40, samples.byteLength, true);
   return new Blob([view, samples], { type: 'audio/wav' });
+}
+
+// Finds recordings that are silent from start to end, before anything is sent. It only looks for
+// sound, because guessing what is speech turned away real talks. Short clips only: decoding a
+// long one would fill a phone's memory. Returns null when it cannot tell.
+async function hasSpeechEnergy(blob) {
+  if (blob.size > 3e6) return null;
+  try {
+    const audio = await new OfflineAudioContext(1, 1, WAV_RATE).decodeAudioData(await blob.arrayBuffer());
+    const data = audio.getChannelData(0);
+    let loud = 0;
+    for (let at = 0; at < data.length; at += 1600) {
+      let e = 0;
+      const end = Math.min(data.length, at + 1600);
+      for (let i = at; i < end; i++) e += data[i] * data[i];
+      if (Math.sqrt(e / (end - at)) > 0.002) loud++;
+    }
+    return loud >= 4;
+  } catch { return null; }
 }
 
 // Cut at the quietest half second near the target, so words are not split.
@@ -117,21 +159,25 @@ const SCRIPTS = 'Write every word in the script its language normally uses, neve
 // simply to leave other voices out, the model kept them in tests, but it marks them well.
 // Without focus, other people are labelled and kept.
 const OTHERS = (focus) => (focus
-  ? 'Start every line, right after the time, with "Main:" when the main speaker is talking, or "Other:" for anyone or anything else: questions or remarks from the audience, side conversations, background voices, a TV or radio, phone calls and announcements. The main speaker is the person giving the talk, usually the one who speaks most and sounds clearest and closest. Use these two English words exactly, whatever language is spoken. Lines that only describe the screen count as "Main:".'
+  ? 'Start every line, right after the time, with "Main:" when the main speaker is talking, or "Other:" for anyone or anything else: short remarks from the audience, side conversations, voices further away, phone calls and announcements. The main speaker is the voice that speaks most, even when it comes from a loudspeaker, a video, a TV, a phone or a recording: a lecture played from a video is still the main speaker. When two or more people take turns at length, as in a meeting, interview or panel, all of them count as "Main:". Use these two English words exactly, whatever language is spoken. Lines that only describe the screen count as "Main:".'
   : 'When more than one person speaks, start each line, right after the time, with who is speaking: their name if it is said or shown (for example "Priya:"), otherwise their role if it is clear ("Teacher:", "Student:"), otherwise "Speaker 1:", "Speaker 2:" and so on. Give the same voice the same label every time. Listen to the voice itself: a different voice is a different person, so never reuse a name for a voice that does not sound the same. When only one person speaks, add no labels.');
 
 // Keeps the main speaker's lines and removes the "Main:" marks. A line without a mark belongs
 // to the same speaker as the line before it.
+// If "Other" would hold most of the words, the labels are wrong for this recording (for example
+// the whole talk came from a video), so everything is kept rather than losing the talk.
 export function keepMain(segments) {
-  const out = [];
+  const all = [];
   let other = false;
   for (const s of segments) {
     const m = /^(?:[-•]\s*)?\**\s*(main|other)\s*\**\s*:\s*\**\s*/i.exec(s.text);
     if (m) other = m[1].toLowerCase() === 'other';
     const text = m ? s.text.slice(m[0].length).trim() : s.text;
-    if (!other && text) out.push({ ...s, text });
+    if (text) all.push({ s: { ...s, text }, other });
   }
-  return out;
+  const words = (list) => list.reduce((n, x) => n + x.s.text.length, 0);
+  const main = all.filter((x) => !x.other);
+  return (words(main) < words(all) * 0.5 ? all : main).map((x) => x.s);
 }
 
 const ACCOUNT = (focus) => `Write a detailed, time-stamped account of this video for someone who will make study notes from it without seeing it.
@@ -199,7 +245,9 @@ async function read({ key, media, prompt, focus, start, end, whole, signal, onWa
     return [...first, ...await read({ key, media, prompt, focus, start: middle, end, whole: false, signal, onWait })];
   }
   const segments = toFullTimes(parseAccount(text, start), start, end);
-  return focus ? keepMain(segments) : segments;
+  const kept = focus ? keepMain(segments) : segments;
+  // A break or an exercise is a section without speech; the rest of the talk must still be read.
+  return media.type === 'audio' && !hasUsableSpeech(kept) ? [] : kept;
 }
 
 const hear = ({ file, focus, ...rest }) => read({ ...rest, focus, media: { type: 'audio', uri: file.uri, mime_type: file.mime }, prompt: VERBATIM(focus) });
@@ -308,6 +356,10 @@ export async function transcribeFile({ key, blob, name, done = 0, focus = false,
   onStatus('Reading the file…');
   const mime = mimeOf(blob, name);
   const isVideo = mime.startsWith('video/');
+  if (!isVideo && !done) {
+    const hasSpeech = await hasSpeechEnergy(blob);
+    if (hasSpeech === false) throw new GeminiError('other', 'No speech detected in this audio. Check the clip and try another recording.');
+  }
   const seconds = await durationOf(blob, isVideo);
   onLength?.(seconds);
   if ((isVideo || DIRECT.has(mime)) && blob.size <= MAX_UPLOAD) {
@@ -333,6 +385,11 @@ export async function transcribeFile({ key, blob, name, done = 0, focus = false,
 // Recordings made by this app are already stored in parts of 30 minutes or less.
 // Every part but the last is 30 minutes long; the last one ends with the recording.
 export function transcribeRecording({ key, blobs, duration = 0, done = 0, focus = false, signal, onStatus, onPart }) {
+  return (async () => {
+  if (!done) {
+    const checks = await Promise.all(blobs.map(hasSpeechEnergy));
+    if (checks.length && checks.every((result) => result === false)) throw new GeminiError('other', 'No speech detected in this recording. Check the microphone and try again.');
+  }
   const last = blobs.length - 1;
   const parts = blobs.map((blob, i) => ({
     t: i * PART,
@@ -341,6 +398,7 @@ export function transcribeRecording({ key, blobs, duration = 0, done = 0, focus 
     make: () => blob,
   }));
   return runParts({ key, parts, done, focus, signal, onStatus, onPart });
+  })();
 }
 
 // ---- YouTube ----

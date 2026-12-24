@@ -12,6 +12,12 @@ const HOLD = 6; // pieces (0.6 s) the gate stays open after speech
 const LOW = 0.12; // gain for sound that is not the speaker (about -18 dB)
 const MARGIN = 0.4; // the speaker's loud level minus 8 dB
 const RECENT = 150; // pieces of speech remembered (15 seconds)
+// Quiet sound is raised before it is sent: a speaker far away, a soft voice or a small
+// loudspeaker can arrive 40-50 dB below full scale, where words are hard to recognise.
+// The loudest recent sound is brought to about -18 dB, raised at most 24 dB (x16).
+// It is never turned down, and the saved recording is left as it was.
+const TARGET = 0.12;
+const MAX_BOOST = 16;
 
 class Pcm16k extends AudioWorkletProcessor {
   constructor(options) {
@@ -28,6 +34,18 @@ class Pcm16k extends AudioWorkletProcessor {
     this.pending = null; // the piece held back for look-ahead
     this.hold = 0;
     this.gain = 1;
+    this.loud = 0; // the loudest recent level, slowly forgotten
+    this.boost = 1;
+  }
+
+  // Follows the loudest recent level: rises at once, forgets by about 1 dB every 3 seconds.
+  updateBoost(level) {
+    this.loud = Math.max(level, this.loud * 0.9965);
+    const want = Math.min(MAX_BOOST, Math.max(1, TARGET / Math.max(this.loud, 1e-4)));
+    const before = this.boost;
+    // Down quickly so a sudden loud sound does not clip, up slowly so noise does not swell.
+    this.boost += (want - this.boost) * (want < this.boost ? 0.6 : 0.03);
+    return before;
   }
 
   static rms(samples) {
@@ -50,7 +68,7 @@ class Pcm16k extends AudioWorkletProcessor {
     return level > sorted[Math.floor(sorted.length * 0.9)] * MARGIN;
   }
 
-  send(samples, gainFrom, gainTo) {
+  send(samples, gainFrom, gainTo, raw) {
     const pcm = new Int16Array(SIZE);
     let e = 0;
     for (let i = 0; i < SIZE; i++) {
@@ -58,21 +76,24 @@ class Pcm16k extends AudioWorkletProcessor {
       pcm[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
       e += s * s;
     }
-    this.port.postMessage({ pcm: pcm.buffer, level: Math.sqrt(e / SIZE) }, [pcm.buffer]);
+    this.port.postMessage({ pcm: pcm.buffer, level: Math.sqrt(e / SIZE), raw }, [pcm.buffer]);
   }
 
   piece(samples) {
-    if (!this.focus) return this.send(samples, 1, 1);
-    const speech = this.isSpeech(Pcm16k.rms(samples));
+    const level = Pcm16k.rms(samples);
+    const before = this.updateBoost(level);
+    if (!this.focus) return this.send(samples, before, this.boost, level);
+    const speech = this.isSpeech(level);
     if (this.pending) {
       // The held piece is kept at full level if it, or the piece after it, is speech.
       if (speech || this.pending.speech) this.hold = HOLD;
       const target = this.hold > 0 ? 1 : LOW;
       if (this.hold > 0) this.hold--;
-      this.send(this.pending.samples, this.gain, target); // fades within the piece, no clicks
+      // fades within the piece, no clicks
+      this.send(this.pending.samples, this.gain * this.pending.boost, target * this.boost, this.pending.level);
       this.gain = target;
     }
-    this.pending = { samples, speech };
+    this.pending = { samples, speech, level, boost: before };
   }
 
   process([channels]) {

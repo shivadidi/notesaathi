@@ -1,6 +1,8 @@
 // Turns notes (Markdown) into a Word file (.docx) without any outside library.
 // A .docx is a zip of a few XML files; the zip here stores them without compression.
 
+import { tableAt } from './markdown.js';
+
 const xml = (s) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]))
   .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, '');
 const RTL = /[֐-ࣿיִ-﷿ﹰ-ﻼ]/;
@@ -35,9 +37,21 @@ const paragraph = (text, { style, indent = 0, prefix = '' } = {}) => {
 function body(md) {
   const out = [];
   let code = null;
-  for (const line of md.replace(/\r/g, '').split('\n')) {
+  const lines = md.replace(/\r/g, '').split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
     if (/^\s*```/.test(line)) { code = code ? null : []; continue; }
     if (code) { out.push(`<w:p><w:pPr><w:pStyle w:val="Code"/></w:pPr><w:r><w:t xml:space="preserve">${xml(line)}</w:t></w:r></w:p>`); continue; }
+    const table = tableAt(lines, i);
+    if (table) {
+      const width = Math.floor(9638 / table.rows[0].length);
+      const line1 = ['top', 'left', 'bottom', 'right', 'insideH', 'insideV'].map((side) => `<w:${side} w:val="single" w:sz="4" w:space="0" w:color="B9C8EE"/>`).join('');
+      out.push(`<w:tbl><w:tblPr><w:tblW w:w="${width * table.rows[0].length}" w:type="dxa"/><w:tblBorders>${line1}</w:tblBorders></w:tblPr><w:tblGrid>${table.rows[0].map(() => `<w:gridCol w:w="${width}"/>`).join('')}</w:tblGrid>${table.rows.map((r, k) =>
+        `<w:tr>${r.map((c) => `<w:tc><w:tcPr><w:tcW w:w="${width}" w:type="dxa"/></w:tcPr>${paragraph(k || !c || c.includes('*') ? c : `**${c}**`)}</w:tc>`).join('')}</w:tr>`).join('')}</w:tbl><w:p/>`);
+      i = table.end - 1;
+      continue;
+    }
+    if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(line)) { out.push('<w:p/>'); continue; }
     const heading = /^(#{1,6})\s+(.*)$/.exec(line);
     const item = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/.exec(line);
     if (heading) out.push(paragraph(heading[2], { style: heading[1].length === 1 ? 'Title' : `Heading${Math.min(heading[1].length - 1, 3)}` }));

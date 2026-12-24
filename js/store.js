@@ -51,12 +51,19 @@ export async function getAudioParts(noteId) {
   return [...parts.values()].map((blobs) => new Blob(blobs, { type: blobs[0].type }));
 }
 
-const DEFAULTS = { key: '', lang: '', accepted: false, focus: true };
-const SETTINGS = 'sunlikh-settings';
+// mainOnly replaces the older setting "focus", which was on by default and lost talks that came
+// from a loudspeaker or from further away. The new name makes every device start with it off.
+// keepRecording: Live Notes saves the sound only when asked. mixMic: with Computer sound, also
+// listen to the microphone (the user's own voice in a Meet or Zoom call).
+// liveService: 'google' or 'soniox' (paid, with the user's own sonioxKey) turns live speech into words.
+// pendingKey: a pasted key kept safe until the 18+ conditions are ticked. It is never used.
+const DEFAULTS = { key: '', pendingKey: '', lang: '', accepted: false, mainOnly: false, style: 'topics', micId: '', keepRecording: false, mixMic: false, liveSource: '', liveService: 'google', sonioxKey: '' };
+const SETTINGS = 'notesaathi-settings';
+// Settings saved under the app's earlier names are moved once, so saved keys are not lost.
 try {
-  if (!localStorage.getItem(SETTINGS) && localStorage.getItem('ai-notes')) {
-    localStorage.setItem(SETTINGS, localStorage.getItem('ai-notes'));
-    localStorage.removeItem('ai-notes');
+  for (const old of ['sunlikh-settings', 'ai-notes']) {
+    if (!localStorage.getItem(SETTINGS) && localStorage.getItem(old)) localStorage.setItem(SETTINGS, localStorage.getItem(old));
+    localStorage.removeItem(old);
   }
 } catch { /* storage blocked */ }
 export function getSettings() {

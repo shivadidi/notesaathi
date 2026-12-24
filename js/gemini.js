@@ -1,14 +1,27 @@
-// The only file that talks to Google. Change model names here if Google retires one.
+import { CONFIG } from './config.js';
+
+// Central model IDs and API routing. A configured same-origin proxy handles credentials server-side.
 export const MODELS = {
   live: 'gemini-transcribe-live-1',
+  interpret: 'gemini-4-live-translate',
   transcribe: 'gemini-transcribe-1',
   fast: 'gemini-3.5-flash-lite',
   best: 'gemini-3.8-flash',
 };
+export const PROVIDERS = Object.freeze({ GEMINI: 'gemini', PROXY: 'proxy' });
 
 const HOST = 'https://generativelanguage.googleapis.com';
-export const liveUrl = (key) =>
-  `${HOST.replace('https', 'wss')}/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=${encodeURIComponent(key)}`;
+const proxyBase = (base = CONFIG.proxyBase) => String(base || '').replace(/\/$/, '');
+const apiUrl = (path, base = CONFIG.proxyBase) => base ? `${proxyBase(base)}${path}` : `${HOST}${path}`;
+const apiHeaders = (key, base = CONFIG.proxyBase, extra = {}) => ({
+  ...(base ? {} : { 'x-goog-api-key': key }), ...extra,
+});
+export const liveUrl = (key, base = CONFIG.proxyBase) => {
+  if (!base) return `${HOST.replace('https', 'wss')}/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=${encodeURIComponent(key)}`;
+  const endpoint = new URL(proxyBase(base), location.origin);
+  const protocol = endpoint.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${protocol}//${endpoint.host}${endpoint.pathname.replace(/\/$/, '')}/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent`;
+};
 
 const MESSAGES = {
   key: 'Google did not accept the Gemini key. Check it in Settings.',
@@ -66,7 +79,7 @@ async function withRetry(work, { signal, onWait, tries = 4 } = {}) {
   for (let attempt = 1; ; attempt++) {
     try { return await work(); }
     catch (e) {
-      if (!RETRYABLE.has(e.kind) || attempt >= tries) throw e;
+      if (!RETRYABLE.has(e.kind) || attempt >= tries || (e.slow && tries < 4)) throw e;
       const seconds = Math.ceil(e.retryAfter || (e.kind === 'minute' ? 30 : 3 * 2 ** attempt)) + 1;
       onWait?.(seconds, e);
       await sleep(seconds * 1000, signal);
@@ -81,17 +94,45 @@ export function readText(data) {
   return items.filter((c) => c.type === 'text').map((c) => c.text).join('').trim();
 }
 
+// Google sometimes accepts a request and never answers it. Each request gets a time limit that
+// grows with its length, so the app tries again instead of waiting for ever.
+function timeLimit(input) {
+  if (input.some((x) => x.type !== 'text')) return 8 * 60;
+  const letters = input.reduce((n, x) => n + x.text.length, 0);
+  return Math.min(240, 30 + letters / 600);
+}
+
+async function within(seconds, signal, work) {
+  if (signal?.aborted) throw signal.reason;
+  const control = new AbortController();
+  const started = Date.now();
+  const stop = () => control.abort(signal.reason);
+  signal?.addEventListener('abort', stop, { once: true });
+  const timer = setTimeout(() => {
+    const late = new GeminiError('busy', 'No answer in time.');
+    late.slow = true;
+    control.abort(late);
+  }, seconds * 1000);
+  try { return await work(control.signal); }
+  catch (e) {
+    const error = control.signal.aborted ? control.signal.reason : e;
+    if (error?.kind === 'busy' && Date.now() - started > 12000) error.slow = true; // askBest then moves to the lighter model at once
+    throw error;
+  }
+  finally { clearTimeout(timer); signal?.removeEventListener('abort', stop); }
+}
+
 // input: an array of {type:'text'|'audio'|'video', ...}. Returns the answer text.
 export async function ask({ key, model, system, input, config, signal, onWait, tries }) {
   const body = { model, input, store: false };
   if (system) body.system_instruction = system;
   if (config) body.generation_config = config;
-  const data = await withRetry(async () => (await send(`${HOST}/v1beta/interactions`, {
+  const data = await withRetry(() => within(timeLimit(input), signal, async (limited) => (await send(apiUrl('/v1beta/interactions'), {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
+    headers: apiHeaders(key, CONFIG.proxyBase, { 'Content-Type': 'application/json' }),
     body: JSON.stringify(body),
-    signal,
-  })).json(), { signal, onWait, tries });
+    signal: limited,
+  })).json()), { signal, onWait, tries });
   const text = readText(data);
   if (!text && data.status && data.status !== 'completed') throw new GeminiError('blocked', data.status);
   return { text, complete: !data.status || data.status === 'completed' };
@@ -108,10 +149,10 @@ export async function askBest(options) {
 
 export async function upload({ key, blob, mime, signal, onWait }) {
   const file = await withRetry(async () => {
-    const start = await send(`${HOST}/upload/v1beta/files`, {
+    const start = await send(apiUrl('/upload/v1beta/files'), {
       method: 'POST',
       headers: {
-        'x-goog-api-key': key,
+        ...apiHeaders(key),
         'Content-Type': 'application/json',
         'X-Goog-Upload-Protocol': 'resumable',
         'X-Goog-Upload-Command': 'start',
@@ -136,7 +177,7 @@ export async function upload({ key, blob, mime, signal, onWait }) {
   for (let i = 0; info.state === 'PROCESSING'; i++) {
     if (i > 150) throw new GeminiError('busy');
     await sleep(2000, signal);
-    info = await (await send(`${HOST}/v1beta/${file.name}`, { headers: { 'x-goog-api-key': key }, signal })).json();
+    info = await (await send(apiUrl(`/v1beta/${file.name}`), { headers: apiHeaders(key), signal })).json();
   }
   if (info.state === 'FAILED') throw new GeminiError('other', 'Google could not read this file.');
   return { name: file.name, uri: file.uri, mime };
@@ -144,9 +185,9 @@ export async function upload({ key, blob, mime, signal, onWait }) {
 
 // Uploaded files expire after 48 hours anyway, so a failed delete is not an error.
 export const removeUpload = (key, name) =>
-  fetch(`${HOST}/v1beta/${name}`, { method: 'DELETE', headers: { 'x-goog-api-key': key } }).catch(() => {});
+  fetch(apiUrl(`/v1beta/${name}`), { method: 'DELETE', headers: apiHeaders(key) }).catch(() => {});
 
 export async function checkKey(key) {
-  const res = await send(`${HOST}/v1beta/models?pageSize=1000`, { headers: { 'x-goog-api-key': key } });
+  const res = await send(apiUrl('/v1beta/models?pageSize=1000'), { headers: apiHeaders(key) });
   return ((await res.json()).models || []).map((m) => m.name.replace('models/', ''));
 }
