@@ -41,6 +41,20 @@ export function removeRepeat(before, after) {
   return after;
 }
 
+const wordList = (text) => text.toLocaleLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ').trim().split(' ');
+// Is this the same sentence, only longer or heard better?
+function goesOn(before, now) {
+  const a = wordList(before), b = wordList(now);
+  const n = Math.min(a.length, b.length, 4);
+  const same = a.slice(0, n).filter((w) => b.slice(0, n + 1).includes(w)).length;
+  return same * 2 >= n && b.length >= a.length * 0.6;
+}
+// Are most of these words already in the confirmed sentence?
+function within(words, sentence) {
+  const a = wordList(words), b = new Set(wordList(sentence));
+  return a.filter((w) => b.has(w)).length >= a.length * 0.6;
+}
+
 class Connection {
   constructor(key, on) {
     this.on = on;
@@ -50,6 +64,10 @@ class Connection {
     this.born = performance.now();
     this.leaving = false;
     this.interim = '';
+    this.unsure = []; // heard and shown, but not confirmed
+    this.steady = 0;
+    this.from = 0;
+    this.tail = []; // sound since the last confirmed sentence, sent again if the connection breaks
     this.ws = new WebSocket(liveUrl(key));
     this.ws.binaryType = 'arraybuffer';
     this.ws.onopen = () => this.ws.send(JSON.stringify({
@@ -65,23 +83,46 @@ class Connection {
       if (msg.setupComplete) { this.ready = true; this.on.ready?.(this); }
       if (msg.goAway) this.leaving = true; // Google is about to close this session
       const content = msg.serverContent;
-      if (content?.interimInputTranscription) {
-        this.interim = content.interimInputTranscription.text || '';
-        this.on.interim?.(this, this.interim);
-      }
-      if (content?.inputTranscription?.text) {
-        this.interim = '';
-        this.on.final?.(this, content.inputTranscription.text.trim());
-      }
+      if (content?.interimInputTranscription) this.guess(content.interimInputTranscription.text || '');
+      if (content?.inputTranscription?.text) this.confirm(content.inputTranscription.text.trim());
     };
     this.ws.onclose = (e) => { this.ready = false; clearTimeout(this.timer); this.on.close?.(this, e); };
     this.timer = setTimeout(() => { if (!this.ready) this.ws.close(); }, 15000);
+  }
+
+  // Google sometimes shows a sentence, begins the next one and never confirms the first. In a test
+  // meeting the sales figure was lost that way. Such words are kept and passed on in their place.
+  guess(text) {
+    const before = this.interim;
+    if (before && text.trim() && !goesOn(before, text)) {
+      if (this.steady >= 5 && !/[\n`*]/.test(before)) this.unsure.push({ text: before.trim(), from: this.from });
+      this.steady = 0;
+      this.from = this.seconds;
+    }
+    if (!before) { this.steady = 0; this.from = this.seconds; }
+    this.steady++;
+    this.interim = text;
+    this.on.interim?.(this, this.words());
+  }
+
+  // Everything heard but not yet confirmed, without words that the last sentence repeats.
+  words() {
+    return [...this.unsure.map((u) => u.text).filter((t) => !within(t, this.interim)), this.interim.trim()].join(' ').trim();
+  }
+
+  confirm(text) {
+    for (const u of this.unsure.splice(0)) if (!within(u.text, text)) this.on.final?.(this, u.text, this.seconds - u.from);
+    this.on.final?.(this, text, this.interim ? this.seconds - this.from : undefined);
+    this.interim = '';
+    this.tail = this.tail.slice(-20); // the next sentence may have begun already
   }
 
   // Google's 10-minute limit runs on the clock, also while paused, so count whichever is more.
   get age() { return this.leaving ? Infinity : Math.max(this.seconds, (performance.now() - this.born) / 1000); }
 
   audio(pcm) {
+    this.tail.push(pcm);
+    if (this.tail.length > 400) this.tail.shift();
     if (this.ws.readyState !== WebSocket.OPEN) return; // closing: the reconnect takes over
     this.seconds += 0.1;
     this.ws.send(JSON.stringify({ realtimeInput: { audio: { data: base64(pcm), mimeType: 'audio/pcm;rate=16000' } } }));
@@ -127,6 +168,8 @@ export class LiveCapture extends EventTarget {
     this.held = [];
     this.recentText = '';
     this.trimNext = false;
+    this.replayed = null; // when sound was last sent again
+    this.pending = null; // words shown when a connection broke, until its sound is heard again
     this.segmentStart = null;
     this.retries = 0;
     this.overlapLeft = 0;
@@ -303,10 +346,11 @@ export class LiveCapture extends EventTarget {
         if (text && this.segmentStart == null) this.segmentStart = this.elapsed;
         if (c === this.current && !this.draining) this.emit('interim', { text });
       },
-      final: (c, text) => {
+      final: (c, text, ago) => {
         this.wordless = this.renewed = this.quiet = 0;
         this.diag.words += text.split(/\s+/).filter(Boolean).length;
-        if (this.draining && c !== this.draining) this.held.push(text); else this.addSegment(text);
+        const at = ago == null ? null : Math.max(0, this.elapsed - ago);
+        if (this.draining && c !== this.draining) this.held.push([text, at]); else this.addSegment(text, at);
       },
       message: (c, msg) => {
         this.diag.messages++;
@@ -327,9 +371,37 @@ export class LiveCapture extends EventTarget {
     this.current = this.open();
   }
 
-  addSegment(text) {
-    if (this.trimNext) { text = removeRepeat(this.recentText, text); this.trimNext = false; }
-    const t = this.segmentStart ?? this.elapsed;
+  // After a break the last sound is sent again. Its words replace the unfinished ones shown
+  // before; if they do not come back, the unfinished ones are kept. Returns when they were said.
+  settle(text) {
+    const p = this.pending;
+    if (!p) return null;
+    const { at } = p;
+    p.seen += ` ${text}`;
+    // The same sound was heard again, so enough words are proof, even when Google now writes them
+    // in another script (Hindi in Latin letters, then in Devanagari).
+    const whole = within(p.text, p.seen) || (p.full && wordList(p.seen).length >= wordList(p.text).length * 0.6);
+    if (!whole && !within(text, p.text)) { this.keepPending(); return null; }
+    if (whole) this.pending = null; // otherwise only a part of it: the rest is still to come
+    p.at = null;
+    return at;
+  }
+
+  keepPending() {
+    const p = this.pending;
+    this.pending = null;
+    if (!p || within(p.text, p.seen)) return;
+    this.recentText = `${this.recentText} ${p.text}`.slice(-300);
+    this.emit('segment', { t: p.at ?? this.elapsed, text: p.text });
+  }
+
+  addSegment(text, at = null) {
+    // After a break, a few words that end the last sentence can come back on their own.
+    if (this.replayed != null && this.elapsed - this.replayed < 20 && wordList(text).length <= 6
+      && ` ${wordList(this.recentText).join(' ')} `.includes(` ${wordList(text).join(' ')} `)) return;
+    at = this.settle(text) ?? at;
+    if (this.trimNext) { text = removeRepeat(this.recentText, text).replace(/^[\s.,;:!?।]+/, ''); this.trimNext = false; }
+    const t = at ?? this.segmentStart ?? this.elapsed;
     this.segmentStart = null;
     this.emit('interim', { text: '' });
     if (!text) return;
@@ -338,15 +410,27 @@ export class LiveCapture extends EventTarget {
   }
 
   onClose(c, event) {
-    if (c.interim) { // words heard but never confirmed
-      const text = c.interim;
+    if (c === this.current && !c.closing && !this.stopped && c.tail?.length) {
+      // Google broke off, perhaps in the middle of a sentence: what it had not confirmed goes again.
+      const text = c.words(), before = this.pending;
+      const at = Math.max(0, this.elapsed - (c.seconds - (c.unsure[0]?.from ?? c.from)));
       c.interim = '';
+      c.unsure = [];
+      if (text && (!before || within(before.text, text))) this.pending = { text, at: before?.at ?? at, seen: before?.seen || '', full: c.tail.length < 400 };
+      this.queue.unshift(...c.tail.splice(0));
+      this.trimNext = true;
+      this.replayed = this.elapsed;
+    }
+    if (c.interim || c.unsure?.length) { // words heard but never confirmed
+      const text = c.words ? c.words() : c.interim;
+      c.interim = '';
+      if (c.unsure) c.unsure = [];
       c.on.final(c, text);
     }
     if (c === this.draining) {
       this.draining = null;
       if (this.overlapped) this.trimNext = true;
-      this.held.splice(0).forEach((text) => this.addSegment(text));
+      this.held.splice(0).forEach(([text, at]) => this.addSegment(text, at));
       if (this.stopped && !this.current) this.ended();
       return;
     }
@@ -371,6 +455,7 @@ export class LiveCapture extends EventTarget {
       this.gaveUp = true;
       this.lostAudio = true;
       this.queue = [];
+      this.keepPending();
       this.emit('state', { state: 'recording-only', message: error.message });
       return;
     }
@@ -475,13 +560,17 @@ export class LiveCapture extends EventTarget {
     if (this.current) {
       if (this.current.ready) this.current.finish();
       else setTimeout(() => this.current?.finish(), 5000);
-    } else if (!this.draining) this.ended();
+    } else if (!this.draining) {
+      // Stopped while the connection was broken: open it once more for the sound still waiting.
+      if (this.queue.length && !this.gaveUp) this.current = this.open(); else this.ended();
+    }
     setTimeout(() => this.ended(), 30000); // never leave the listener waiting on a dead connection
   }
 
   ended() {
     if (this.done) return;
     this.done = true;
+    this.keepPending();
     // Sound still waiting here was never sent: a session that came back in time sends it first.
     if (this.queue.length) this.lostAudio = true;
     this.emit('ended', { lostAudio: this.lostAudio });

@@ -41,14 +41,9 @@ const normalized = (s) => String(s).toLocaleLowerCase().replace(/[^\p{L}\p{N}]+/
 function mergeScribe(current, patch) {
   const next = { ...emptyScribe(), ...(current || {}) };
   const incomingSummary = typeof patch.summary === 'string' ? patch.summary.trim() : '';
-  if (incomingSummary) {
-    const previous = next.summary.trim();
-    const oldKey = normalized(previous);
-    const newKey = normalized(incomingSummary);
-    if (!oldKey) next.summary = incomingSummary;
-    else if (!oldKey.includes(newKey) && !newKey.includes(oldKey)) next.summary = `${previous} ${incomingSummary}`;
-    else if (newKey.includes(oldKey) && newKey.length > oldKey.length) next.summary = incomingSummary;
-  }
+  // A new summary covers the whole talk so far and takes the old one's place. Adding it to the
+  // old one once made the summary of an hour's talk 170,000 letters long.
+  if (incomingSummary) next.summary = incomingSummary;
   for (const key of Object.keys(SCRIPES).filter((k) => k !== 'summary')) {
     const seen = new Set((Array.isArray(next[key]) ? next[key] : []).map(normalized));
     const incoming = Array.isArray(patch[key]) ? patch[key] : [];
@@ -81,18 +76,39 @@ const scribeMarkdown = (s) => [
   ['Key Points', s.keyPoints], ['Decisions & Numbers', s.decisionsNumbers], ['Action Items', s.actionItems], ['Open Questions', s.openQuestions],
 ].filter((x) => typeof x === 'string' ? x : x[1]?.length).map((x) => typeof x === 'string' ? x : `## ${x[0]}\n${x[1].map((v) => `- ${v}`).join('\n')}`).join('\n\n');
 
+// What the model needs to see of the notes so far: every decision, task and question, the latest
+// points, and the older points that this part of the talk may be about. All points stay in the notes.
+const RECENT = 40, OLDER = 15;
+// The summary is written again from all points after this many new ones. Asked for it each time with
+// only the latest points in view, the model described the last minutes instead of the whole talk.
+const SUMMARY_EVERY = 15;
+const summaryDue = (s) => !s.summary || s.keyPoints.length < SUMMARY_EVERY || s.keyPoints.length - (s.summed || 0) >= SUMMARY_EVERY;
+const wordsOf = (text) => new Set(normalized(text).split(' ').filter((w) => w.length > 3 || /\p{N}/u.test(w)));
+function stateToSend({ summed, ...state }, delta, all) {
+  const points = state.keyPoints || [];
+  const summary = String(state.summary || '').slice(0, 3000);
+  if (all || points.length <= RECENT + OLDER) return { ...state, summary };
+  const now = wordsOf(delta);
+  const older = points.slice(0, -RECENT).map((text, i) => ({ text, i, shared: [...wordsOf(text)].filter((w) => now.has(w)).length }))
+    .filter((p) => p.shared > 1).sort((a, b) => b.shared - a.shared).slice(0, OLDER).sort((a, b) => a.i - b.i);
+  return { ...state, summary, keyPoints: [...older.map((p) => p.text), ...points.slice(-RECENT)] };
+}
+
 export async function updateLiveScribe({ key, current = emptyScribe(), segments, lang, focus = false, vocabulary = [], signal }) {
   if (!hasUsableSpeech(segments)) throw new GeminiError('other', 'No speech detected in this update.');
+  current = { ...emptyScribe(), ...current };
+  const due = summaryDue(current);
   const { text, complete } = await ask({
     key, signal, model: MODELS.fast, tries: 1,
-    system: `${rules(focus, vocabulary)}\n\nYou are the rolling scribe for an ongoing talk. Return ONLY a JSON object with keys summary (string), keyPoints, decisionsNumbers, actionItems, openQuestions (arrays of short strings) and corrections (array of {"old", "new"}). Treat supplied state as already captured: return only genuinely new facts. When the talk corrects, changes, answers or withdraws something already in the state, do not add it again: put it in corrections, with old copied exactly from the state (a list item, or the wrong words of the summary) and new holding the final version, or an empty string if it no longer applies. Write each action item as "Who: what (by when)", with only the parts that were said. Otherwise never replace prior facts or replace the existing summary with a summary of only the latest delta. Append one new supported point to the summary only when useful; otherwise return the existing summary unchanged. Keep exact names, amounts and technical words from the transcript. If a phrase is ambiguous, retain its wording and add it to openQuestions instead of guessing. Use only transcript evidence; do not infer. Write values in ${languageName(lang)}. Use empty strings/arrays when the new delta has no item.`,
-    input: [{ type: 'text', text: `<scribe_state>\n${JSON.stringify(current)}\n</scribe_state>\n<finalized_transcript_delta>\n${transcriptText(segments)}\n</finalized_transcript_delta>` }],
+    system: `${rules(focus, vocabulary)}\n\nYou are the rolling scribe for an ongoing talk. Return ONLY a JSON object with keys summary (string), keyPoints, decisionsNumbers, actionItems, openQuestions (arrays of short strings) and corrections (array of {"old", "new"}). Treat supplied state as already captured: return only genuinely new facts. The state may leave out some older points. When the talk corrects, changes, answers or withdraws something already in the state, do not add it again: put it in corrections, with old copied exactly from the state (a list item, or the wrong words of the summary) and new holding the final version, or an empty string if it no longer applies. Write each action item as "Who: what (by when)", with only the parts that were said. Otherwise never replace prior facts. ${due ? 'For summary, write 2 to 5 sentences on the whole talk so far, in the order of the talk: go through all keyPoints in the state from the first to the last, then the new delta, and give each main subject its share. It takes the place of the summary in the state.' : 'For summary, return an empty string this time.'} Keep exact names, amounts and technical words from the transcript. If a phrase is ambiguous, retain its wording and add it to openQuestions instead of guessing. Use only transcript evidence; do not infer. Write values in ${languageName(lang)}. Use empty strings/arrays when the new delta has no item.`,
+    input: [{ type: 'text', text: `<scribe_state>\n${JSON.stringify(stateToSend(current, transcriptText(segments), due))}\n</scribe_state>\n<finalized_transcript_delta>\n${transcriptText(segments)}\n</finalized_transcript_delta>` }],
   });
   if (!complete || !text) throw new GeminiError('busy');
   let patch;
   try { patch = JSON.parse(text.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '')); }
   catch { throw new GeminiError('busy', 'The notes update was not valid structured output.'); }
-  const state = mergeScribe(current, patch);
+  const state = mergeScribe(current, due ? patch : { ...patch, summary: '' });
+  if (due) state.summed = state.keyPoints.length;
   return { state, text: scribeMarkdown(state) };
 }
 
