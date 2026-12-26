@@ -1,5 +1,5 @@
 // Keeps a copy of the app so it opens without internet. Updates wait for user confirmation while the app is open.
-const CACHE = 'notesaathi-29';
+const CACHE = 'notesaathi-33';
 const FILES = ['./', 'privacy.html', 'terms.html', 'style.css', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png',
   ...['app', 'audio-worklet', 'config', 'demo', 'docx', 'extension', 'float', 'gemini', 'icons', 'import', 'interpret', 'interpreter', 'live', 'markdown', 'notes', 'soniox', 'store'].map((f) => `js/${f}.js`)];
 
