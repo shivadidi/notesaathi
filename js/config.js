@@ -13,5 +13,5 @@ export const CONFIG = {
   reportForm: 'https://docs.google.com/forms/d/e/1FAIpQLSe7KulZDoanCFaubQK3PEoEDD0IqLJO2qZ37R0uPNfwMYMM-A/formResponse',
   reportField: 'entry.1954026345',
   supportEmail: '',
-  version: '1.19',
+  version: '1.20',
 };

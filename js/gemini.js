@@ -80,7 +80,7 @@ async function withRetry(work, { signal, onWait, tries = 4 } = {}) {
     try { return await work(); }
     catch (e) {
       if (!RETRYABLE.has(e.kind) || attempt >= tries || (e.slow && tries < 4)) throw e;
-      const seconds = Math.ceil(e.retryAfter || (e.kind === 'minute' ? 30 : 3 * 2 ** attempt)) + 1;
+      const seconds = Math.ceil(e.retryAfter || (e.kind === 'minute' ? 30 : Math.min(60, 3 * 2 ** attempt))) + 1;
       onWait?.(seconds, e);
       await sleep(seconds * 1000, signal);
     }

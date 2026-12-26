@@ -1277,6 +1277,7 @@ async function showNote(id, tab = 'notes') {
     panel.append(el('div', { class: 'md', innerHTML: render(version.md) }));
     if ((note.mine || '').trim() !== (version.mine || '').trim() && !version.edited) panel.append(el('p', { class: 'soft no-print' }, 'Your own notes have changed since these were written. Press Write again to add them.'));
     if (!version.complete) panel.append(el('p', { class: 'soft' }, 'Google stopped before the end, so these notes may be cut short. Write them again to retry.'));
+    if (note.gap) panel.append(el('p', { class: 'notice' }, note.gap));
     panel.append(el('p', { class: 'soft ai-note' }, AI_NOTE));
     if (version.model === MODELS.fast) panel.append(el('p', { class: 'soft no-print' }, 'Written with the lighter model because the better one was not available or had reached its free limit.'));
   } else if (note.liveNotes || note.talkNotes) {

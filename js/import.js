@@ -236,7 +236,8 @@ async function read({ key, media, prompt, focus, start, end, whole, signal, onWa
   const input = { ...media };
   if (!whole) input.processing = clip(start, end);
   const note = whole ? '' : `\n\nThis is the section from ${start} to ${end} seconds of a longer recording. Give times counted from the start of the full recording.`;
-  const { text, complete } = await ask({ key, signal, onWait, model: MODELS.fast, input: [input, { type: 'text', text: prompt + note }] });
+  // Google is sometimes busy for minutes. A long recording waits for it instead of stopping halfway.
+  const { text, complete } = await ask({ key, signal, onWait, tries: 8, model: MODELS.fast, input: [input, { type: 'text', text: prompt + note }] });
   // An answer cut off by Google's length limit would lose the end of the section: read it
   // again as two halves instead (down to 2 minutes).
   if (!complete && end - start > 240) {
@@ -415,20 +416,23 @@ export function youtubeId(text) {
 export function youtubeInfo(frame) {
   return new Promise((resolve) => {
     const info = {};
+    let late = false;
     const origin = 'https://www.youtube-nocookie.com';
     const hello = () => frame.contentWindow?.postMessage(JSON.stringify({ event: 'listening', id: 1, channel: 'widget' }), origin);
-    const finish = () => { clearInterval(ping); clearTimeout(timer); removeEventListener('message', listen); resolve(info); };
+    const finish = () => { clearInterval(ping); clearTimeout(timer); clearTimeout(last); removeEventListener('message', listen); resolve(info); };
     const listen = (e) => {
       if (e.source !== frame.contentWindow || e.origin !== origin) return;
       let data;
       try { data = JSON.parse(e.data); } catch { return; }
       if (data.info?.duration > 0) info.seconds = data.info.duration;
       if (data.info?.videoData?.title) info.title = String(data.info.videoData.title);
-      if (info.seconds && info.title) finish();
+      if (info.seconds && (info.title || late)) finish();
     };
     addEventListener('message', listen);
     const ping = setInterval(hello, 400);
-    const timer = setTimeout(finish, 8000);
+    // Without the length, parts after the end are asked for too, so a slow connection gets more time for it.
+    const timer = setTimeout(() => { late = true; if (info.seconds) finish(); }, 8000);
+    const last = setTimeout(finish, 25000);
   });
 }
 
@@ -452,6 +456,7 @@ export async function transcribeYouTube({ key, id, seconds, done = 0, focus = fa
       }
       throw e;
     }
+    if (!total && i > 0 && !segments.length) return;
     await onPart(i, segments);
   }
 }
