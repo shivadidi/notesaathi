@@ -195,6 +195,9 @@ section > div:has(> textarea.mine) { margin-top: 20px; }
 .cross-ask { flex-wrap: nowrap; }
 .cross-ask button { flex: none; }
 .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 275px), 1fr)); gap: 14px; margin: 14px 0; }
+.day-group h3 { margin: 22px 0 0; padding-bottom: 6px; border-bottom: 1px solid var(--rule); }
+.day-group h3 .soft { font-weight: 400; }
+.day-group .cards { grid-template-columns: repeat(auto-fill, minmax(min(100%, 275px), 1fr)); }
 .session-card { border: 1px solid var(--rule); border-radius: 14px; padding: 16px; background: var(--page); box-shadow: 0 3px 12px rgb(21 42 88 / .07); display: grid; align-content: start; gap: 12px; }
 .card-title { text-decoration: none; color: inherit; }
 .card-title strong { display: block; font-size: 19px; line-height: 1.35; }
