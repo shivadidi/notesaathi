@@ -57,8 +57,11 @@ export async function getAudioParts(noteId) {
 // listen to the microphone (the user's own voice in a Meet or Zoom call).
 // liveService: 'google' or 'soniox' (paid, with the user's own sonioxKey) turns live speech into words.
 // floatIcon: a small window stays on top of other apps while the app listens (js/float.js).
+// saveWord: each session also saves a Word file to the Downloads folder (saveCopy in app.js). It is off
+// on iPhone and iPad to begin with, because Safari asks about every download there.
 // pendingKey: a pasted key kept safe until the 18+ conditions are ticked. It is never used.
-const DEFAULTS = { key: '', pendingKey: '', lang: '', accepted: false, mainOnly: false, style: 'topics', micId: '', keepRecording: false, mixMic: false, liveSource: '', liveService: 'google', sonioxKey: '', floatIcon: true };
+const ios = /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+const DEFAULTS = { key: '', pendingKey: '', lang: '', accepted: false, mainOnly: false, style: 'topics', micId: '', keepRecording: false, mixMic: false, liveSource: '', liveService: 'google', sonioxKey: '', floatIcon: true, saveWord: !ios };
 const SETTINGS = 'notesaathi-settings';
 // Settings saved under the app's earlier names are moved once, so saved keys are not lost.
 try {

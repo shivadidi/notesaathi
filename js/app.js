@@ -255,7 +255,7 @@ document.body.classList.toggle('in-extension', inExtension);
 function newNote(source, title) {
   const note = {
     id: crypto.randomUUID(), created: Date.now(), title, source, lang: defaultLanguage(),
-    status: 'new', segments: [], partsDone: 0, versions: {}, liveNotes: '', duration: 0, error: '',
+    status: 'new', segments: [], partsDone: 0, versions: {}, liveNotes: '', duration: 0, error: '', copy: '',
     style: store.getSettings().style,
     focus: store.getSettings().mainOnly, // keep only the main speaker
     vocabulary: [...new Set(String(store.getSettings().vocabulary || '').split(/[\n,;]/).map((x) => x.trim()).filter(Boolean))],
@@ -288,10 +288,82 @@ async function runJob(note, work) {
     note.error = abort.signal.aborted ? 'Stopped. What was finished is saved.'
       : note.waitOnline ? 'No internet. Everything is saved, and NoteSaathi will continue by itself when the internet is back.' : explain(e);
   }
+  saveCopy(note);
   jobs.delete(note.id);
   if (!note.deleted) await store.putNote(note);
   refresh(note.id);
   drawFloat();
+}
+
+// ---------- a Word copy in the Downloads folder ----------
+// Some browsers delete a website's data when they close, and a website cannot see that setting.
+// So each session leaves one Word file outside the browser: the notes with all the words. When the
+// notes could not be written, it holds only the words, and the notes follow once they are ready.
+// note.copy: '' nothing yet, 'words' or 'notes'. Notes from before this existed do not have it.
+//
+// Browsers limit files that a page saves by itself (measured in Chrome 159 and Edge, 2026-12): the
+// first file of a tab is allowed at any time, and after that one file for each click, even much
+// later. One file that breaks this rule blocks all later files, also from the Download Word button,
+// until the user answers a question from the browser, and the page is not told. So a copy that is
+// not surely allowed waits in a bar with its own button.
+// The first file is remembered for the tab, because the browser counts across reloads.
+const FIRST_FILE = 'notesaathi-saved-a-file';
+const allowsLater = /Chrome\//.test(navigator.userAgent); // Chrome, Edge and their relatives; others were not measured
+const waitingCopies = new Set();
+let freshClick = false;
+for (const type of ['pointerdown', 'keydown']) addEventListener(type, (e) => { if (e.isTrusted) freshClick = true; }, true);
+const mayDownload = () => {
+  try { if (!sessionStorage.getItem(FIRST_FILE)) return true; } catch { /* storage blocked */ }
+  return allowsLater && freshClick;
+};
+const copyBar = el('div', { class: 'share-bar copy-bar no-print', role: 'status', hidden: true });
+$('#view').before(copyBar);
+function drawCopyBar() {
+  for (const n of waitingCopies) if (n.deleted) waitingCopies.delete(n);
+  const [note] = waitingCopies;
+  copyBar.hidden = !note;
+  if (note) copyBar.replaceChildren(
+    el('span', { dir: 'auto' }, `A Word copy of “${note.title.length > 60 ? `${note.title.slice(0, 60)}…` : note.title}” is ready.${waitingCopies.size > 1 ? ` ${waitingCopies.size - 1} more after this.` : ''}`),
+    el('button', { onclick: () => {
+      waitingCopies.delete(note);
+      saveCopy(note, true);
+      if (!note.deleted) store.putNote(note).catch(() => {});
+      drawCopyBar();
+    } }, 'Save Word copy'),
+    el('button', { class: 'plain', onclick: () => { waitingCopies.delete(note); drawCopyBar(); } }, 'Not now'));
+}
+function saveCopy(note, pressed = false) {
+  const version = note.versions[versionKey(note)];
+  const kind = version ? 'notes' : 'words';
+  if (note.deleted || note.copy === undefined || note.copy === 'notes' || note.copy === kind || !store.getSettings().saveWord) return;
+  const segments = !version && note.backup?.length ? note.backup : note.segments;
+  // An unfinished file or video is still where it came from, so half of its words are not saved.
+  if (!version && note.status === 'new' && !note.backup?.length) return;
+  const words = transcriptText(segments).trim();
+  if (!words) return;
+  if (!pressed && !mayDownload()) {
+    waitingCopies.add(note);
+    drawCopyBar();
+    return;
+  }
+  try {
+    const made = new Date(note.created);
+    const notes = (version?.md || note.liveNotes || '').replace(/^\s*#\s+.*\n?/, '').trim();
+    const md = [
+      `# ${note.title}`,
+      made.toLocaleString([], { dateStyle: 'long', timeStyle: 'short' }),
+      version ? '' : '*The finished notes were not written yet when this copy was saved.*',
+      notes && `${notes}\n\n*${AI_NOTE}*`,
+      note.mine?.trim() && `## What I wrote myself\n\n${note.mine.trim()}`,
+      `## All the words\n\n${words}`,
+    ].filter(Boolean).join('\n\n');
+    const day = new Date(note.created - made.getTimezoneOffset() * 60000).toISOString().slice(0, 16).replace('T', ' ').replace(':', '.');
+    download(new Blob([toDocx(md, note.title)], { type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' }), `NoteSaathi ${day} ${note.title.slice(0, 80)}.docx`);
+    note.copy = kind;
+    waitingCopies.delete(note);
+    drawCopyBar();
+    toast(`${version ? 'Your notes' : 'The words'} are saved. A Word copy goes to your Downloads folder.`);
+  } catch (e) { console.error('Word copy', e.message); }
 }
 
 async function writeInto(note, signal, onStatus) {
@@ -557,6 +629,7 @@ function showNew() {
     el('button', { onclick: () => summarizeDictation(dictation.value) }, 'Summarize transcript'));
   const liveSettings = el('div', { class: 'mode-panel live-settings' },
     setting('keepRecording', 'Keep a recording of the sound', 'Off: only the words are kept. On: the sound is saved on this device, to play back or transcribe again.'),
+    setting('saveWord', 'Save a Word copy after each session', 'The notes and all the words go to your Downloads folder, so they stay even if the browser deletes its data. Anyone who uses this device can open the file.'),
     canShare ? el('label', {}, 'When I press Live Notes', sourcePref()) : '',
     canFloat && !inExtension ? setting('floatIcon', 'Keep a small window on top', 'While it listens, NoteSaathi stays in view when you minimize the browser or use another app.') : '',
     canShare ? setting('mixMic', 'With Computer sound, also use my microphone', 'For Meet or Zoom calls, so your own voice is in the notes too.') : '');
@@ -714,6 +787,8 @@ async function saveDictation() {
   updateCaptureDock();
   location.hash = `#note-${note.id}`;
   toast('Transcript saved to your Library.');
+  saveCopy(note);
+  await store.putNote(note);
 }
 
 async function finishDictation(session) {
@@ -745,6 +820,8 @@ const openInterpreter = () => showInterpreter({
     await store.putNote(note);
     location.hash = `#note-${note.id}`;
     toast('Saved. Press Write these notes for a summary.');
+    saveCopy(note);
+    await store.putNote(note);
   },
 });
 
@@ -1014,6 +1091,7 @@ async function endLive(session, lostAudio) {
     // Too little to write from: keep what was heard, write nothing, and say why.
     note.status = 'transcribed';
     note.error = thinMessage(note) + (note.hasAudio ? ' The recording is kept, so you can transcribe it again.' : '');
+    saveCopy(note);
     await store.putNote(note);
   }
   if (watching) location.replace(`#note-${note.id}`);
@@ -1416,8 +1494,9 @@ async function noteActions(note, version, tab) {
   }
   if (text() && tab === 'notes') button('Report a problem', () => reportDialog({ about: note.title, content: text() }));
   if (!note.demo) button('Delete', async () => {
-    if (!(await confirmAction(`Delete “${note.title}” with its transcript and recording? This cannot be undone.`, 'Delete'))) return;
+    if (!(await confirmAction(`Delete “${note.title}” with its transcript and recording? This cannot be undone. Word copies in your Downloads folder stay.`, 'Delete'))) return;
     note.deleted = true;
+    drawCopyBar();
     await store.deleteNote(note.id);
     openNotes.delete(note.id);
     location.hash = '#library';
@@ -1477,8 +1556,11 @@ function renameNote(note) {
 
 const safeName = (name) => name.replace(/[\\/:*?"<>|]+/g, ' ').trim().slice(0, 120) || 'notes';
 function download(blob, name) {
+  freshClick = false;
+  try { sessionStorage.setItem(FIRST_FILE, '1'); } catch { /* storage blocked */ }
   const url = URL.createObjectURL(blob);
-  el('a', { href: url, download: safeName(name) }).click();
+  const dot = name.lastIndexOf('.');
+  el('a', { href: url, download: safeName(name.slice(0, dot)) + name.slice(dot) }).click(); // a long title must not cut off “.docx”
   setTimeout(() => URL.revokeObjectURL(url), 60000);
 }
 
@@ -1572,7 +1654,7 @@ async function showLibrary() {
     el('section', { class: 'cross-search' }, el('h2', {}, 'Search and ask across sessions'), search, askAcross, qAnswer),
     el('div', { class: 'library-heading' }, el('h2', {}, 'Library'), el('a', { class: 'button', href: '#new' }, 'New capture')),
     list,
-    el('p', { class: 'soft' }, 'Notes and transcripts are stored in this browser only. Export a workspace backup before clearing site data. Safari may remove website data after inactivity.'));
+    el('p', { class: 'soft' }, 'Notes and transcripts are stored in this browser, and each session saves a Word copy to your Downloads folder unless you turn that off. Export a workspace backup before clearing site data. Safari may remove website data after inactivity.'));
   draw();
 }
 
@@ -1640,8 +1722,9 @@ function showHelp() {
     q('How long can a class be?', 'Classes of an hour and trainings of 3 to 4 hours work. Long sessions are written hour by hour. If Google’s free daily limit runs out, press Continue the next day.'),
     q('Does it work without internet?', 'Recording keeps going without internet. The notes are made automatically when the internet is back, as long as NoteSaathi is open.'),
     q('How do I save to Google Drive or send by WhatsApp?', 'Open a note and press Save or share, then pick Drive, WhatsApp, Gmail or another app. Download Word saves a .docx file on this device.'),
+    q('What if my browser forgets my notes?', 'Some browsers are set to delete a website’s data when they close, and NoteSaathi cannot see that setting. So after each session it saves a Word copy to your Downloads folder, with the notes and all the words. When the browser does not allow that by itself, NoteSaathi shows a bar with a Save Word copy button. You can turn the copy off under More capture options. On an iPhone or iPad it is off to begin with.'),
     q('My phone locked and the recording stopped.', 'Live notes need the screen on. For a locked phone, record with the phone’s voice recorder and add the file with Choose file.'),
-    q('Who can see my notes?', 'Your notes, recordings and key stay in this browser on this device. What you transcribe is sent to Google Gemini, and the live sound to Soniox if you chose it in Settings. On the free plan Google may use it to improve its products. NoteSaathi is for people aged 18 and over.'),
+    q('Who can see my notes?', 'Your notes, recordings and key stay on this device: in this browser, and as Word copies in your Downloads folder. What you transcribe is sent to Google Gemini, and the live sound to Soniox if you chose it in Settings. On the free plan Google may use it to improve its products. NoteSaathi is for people aged 18 and over.'),
     el('div', { class: 'row' },
       el('button', { onclick: () => reportDialog({ feedback: true }) }, 'Send feedback'),
       el('a', { class: 'button plain', href: 'privacy.html', target: '_blank', rel: 'noopener' }, 'Privacy policy'),
@@ -1817,11 +1900,12 @@ async function recoverInterrupted() {
     note.status = note.segments.length ? 'transcribed' : 'new';
     note.error = `These notes stopped because the ${inExtension ? 'panel' : 'page'} was closed. Everything up to the last few seconds is saved.${note.segments.length ? ' Press Continue to write the notes.' : ''}`;
     await store.putNote(note);
+    saveCopy(await loadNote(note.id));
     toast('Notes that were interrupted are saved in the Library.');
   }
 }
 
-addEventListener('beforeunload', (e) => { if (live || dictationSession?.running || interpreting() || jobs.size) e.preventDefault(); });
+addEventListener('beforeunload', (e) => { if (live || dictationSession?.running || interpreting() || jobs.size || waitingCopies.size) e.preventDefault(); });
 addEventListener('hashchange', route);
 // Work that stopped for lack of internet continues by itself when the connection is back.
 async function resumeOffline() {
