@@ -136,6 +136,30 @@ function languageSelect(id, value) {
 }
 
 const when = (ms) => new Date(ms).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
+// The Library's groups: Today, Yesterday, This week, Earlier this month, then one for each month. Samples come last.
+function dateGroup(note, now = new Date()) {
+  if (note.demo) return 'Samples';
+  const day = (back) => new Date(now.getFullYear(), now.getMonth(), now.getDate() - back).getTime();
+  const at = note.created;
+  if (at >= day(0)) return 'Today';
+  if (at >= day(1)) return 'Yesterday';
+  if (at >= day((now.getDay() + 6) % 7)) return 'This week'; // from Monday
+  if (at >= new Date(now.getFullYear(), now.getMonth(), 1).getTime()) return 'Earlier this month';
+  return monthOf(at);
+}
+const monthOf = (ms) => new Date(ms).toLocaleDateString([], { month: 'long', year: 'numeric' });
+// The notes arrive with the newest first, and stay in that order inside each group.
+function byDate(notes) {
+  const groups = new Map();
+  for (const n of [...notes.filter((x) => !x.demo), ...notes.filter((x) => x.demo)]) {
+    const name = dateGroup(n);
+    if (!groups.has(name)) groups.set(name, []);
+    groups.get(name).push(n);
+  }
+  return [...groups];
+}
+// Words to find a note by its date: "26 Dec 2026", "26 December".
+const dateWords = (n) => (n.demo ? '' : `${when(n.created)} ${new Date(n.created).toLocaleDateString([], { day: 'numeric', month: 'long', year: 'numeric' })} ${new Date(n.created).toLocaleDateString('en-IN', { day: 'numeric', month: 'long', year: 'numeric' })}`);
 const SOURCE = { mic: 'Live talk', computer: 'Computer sound', file: 'File', youtube: 'YouTube', dictation: 'Dictation or text' };
 
 const heldFiles = new Map();
@@ -1463,8 +1487,8 @@ async function showLibrary() {
   const mine = ++shown;
   const notes = await store.listNotes();
   if (mine !== shown) return;
-  const index = [...Object.values(DEMOS), ...notes].map((n) => [n, [n.title, ...Object.values(n.versions).map((v) => v.md), ...n.segments.map((s) => s.text), ...(n.tags || [])].join('\n').toLowerCase()]);
-  const list = el('div', { class: 'cards', 'aria-live': 'polite' });
+  const index = [...Object.values(DEMOS), ...notes].map((n) => [n, [n.title, dateWords(n), ...Object.values(n.versions).map((v) => v.md), ...n.segments.map((s) => s.text), ...(n.tags || [])].join('\n').toLowerCase()]);
+  const list = el('div', { 'aria-live': 'polite' });
   const progress = (n) => (n.demo ? 'Sample' : jobs.has(n.id) ? 'Working…' : live?.note.id === n.id ? 'Recording' : n.status === 'ready' ? 'Ready' : n.error ? 'Interrupted · Continue' : 'Notes not finished');
   const sourceBadge = (n) => n.demo ? 'Demo' : ({ mic: 'Live', computer: 'Live', file: /video/i.test(n.source.name || '') ? 'Video' : 'Audio', youtube: 'YouTube', dictation: 'Transcript' }[n.source.type] || 'Live');
   const scriptTags = (n) => {
@@ -1493,10 +1517,10 @@ async function showLibrary() {
   const draw = () => {
     const q = search.value.trim().toLowerCase();
     const found = index.filter(([, text]) => text.toLowerCase().includes(q)).map(([n]) => n);
-    list.replaceChildren(...found.map(card));
+    list.replaceChildren(...byDate(found).map(([name, some]) => el('section', { class: 'day-group' }, el('h3', {}, name, el('span', { class: 'soft' }, ` (${some.length})`)), el('div', { class: 'cards' }, ...some.map(card)))));
     if (!found.length) list.append(el('p', { class: 'soft' }, notes.length ? 'Nothing matches that search.' : 'Your notes will be listed here.'));
   };
-  const search = el('input', { type: 'search', placeholder: 'Search all notes, transcripts, and tags', 'aria-label': 'Search all sessions', oninput: draw });
+  const search = el('input', { type: 'search', placeholder: 'Search words or a date, such as 26 December', 'aria-label': 'Search all sessions', oninput: draw });
   const pending = notes.filter((n) => !['ready', 'transcribed'].includes(n.status) || n.error || n.waitOnline);
   const resume = el('div', { class: 'resume-strip' }, el('strong', {}, pending.length ? `${pending.length} session${pending.length === 1 ? '' : 's'} need attention` : 'All sessions are up to date'),
     ...pending.slice(0, 4).map((n) => el('a', { href: `#note-${n.id}` }, `${n.title} · ${n.error?.includes('limit') ? 'Daily limit · Continue' : 'Resume / Continue'}`)));
