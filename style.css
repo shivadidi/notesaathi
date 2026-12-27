@@ -422,3 +422,4 @@ body.floating #capture-dock { display: none; }
 .float-text p { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; margin: 0; color: var(--soft); }
 .float-buttons { grid-column: 1 / -1; display: flex; gap: 6px; }
 .float-buttons button { flex: 1 1 auto; min-height: 34px; padding: 4px 8px; font-size: 14px; }
+.copy-bar { position: sticky; top: 0; z-index: 4; }
