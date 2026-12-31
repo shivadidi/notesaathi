@@ -41,7 +41,8 @@ export function removeRepeat(before, after) {
   return after;
 }
 
-const wordList = (text) => text.toLocaleLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ').trim().split(' ');
+// "2,400" one time is "2400" the next.
+const wordList = (text) => text.toLocaleLowerCase().replace(/(\p{N}),(?=\p{N})/gu, '$1').replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ').trim().split(' ');
 // Is this the same sentence, only longer or heard better?
 function goesOn(before, now) {
   const a = wordList(before), b = wordList(now);
@@ -162,6 +163,36 @@ function isWhole(old, now) {
   return share(old, now) >= 0.5 && share(end.join(' '), now) >= 0.6 && (mixed(old, now) || ` ${figures(now).join(' ')} `.includes(` ${figures(old).slice(-2).join(' ')} `));
 }
 
+const NEAR = [3, 3]; // seconds: how far apart two hearings of one moment can be
+// "is 100 square centimetres if we put 20 kilos...": sound sent again starts inside an old sentence, and
+// without a full stop its end stands before the next one. At least three words, exactly as they were.
+function withoutOldEnd(text, olds) {
+  const words = text.split(/\s+/), ends = olds.filter(finished).map((old) => ` ${wordList(old).slice(1).join(' ')}`);
+  for (let n = words.length - 3; n >= 3; n--) {
+    const start = ` ${wordList(words.slice(0, n).join(' ')).join(' ')}`;
+    if (ends.some((old) => old.endsWith(start))) return words.slice(n).join(' ');
+  }
+  return text;
+}
+// Google can leave out the space between two sentences: "...from a bedroom window.Ice can form..."
+const spaced = (text) => text.replace(/(?<=\p{Ll}{2}[.?!])(?=\p{Lu})|(?<=।)(?=[^\s।])/gu, ' ');
+const countWords = (text) => text.split(/\s+/).filter(Boolean).length;
+// When each sentence of these words began. items: what was shown, each with grown: [words shown, second], ...
+function timesOf(text, items) {
+  const marks = [];
+  let before = 0;
+  for (const { text: part, from, grown = [] } of items) {
+    marks.push([before, from], ...grown.map(([n, s]) => [before + n, s]));
+    before += countWords(part);
+  }
+  let at = before - countWords(text); // a leftover at the start was taken away
+  return sentences(text).map((s) => {
+    const mark = marks.findLast(([n]) => n <= at) || marks[0];
+    at += countWords(s);
+    return mark[1];
+  });
+}
+
 class Connection {
   constructor(key, on) {
     this.on = on;
@@ -174,6 +205,7 @@ class Connection {
     this.unsure = []; // heard and shown, but not confirmed
     this.steady = 0;
     this.from = 0;
+    this.grown = []; // how many words were shown when, to give each sentence its own time
     this.tail = []; // sound since the last confirmed sentence, sent again if the connection breaks
     this.burst = 0; // how much of it was sent all at once after a break, in tenths of a second
     this.ws = new WebSocket(liveUrl(key));
@@ -191,8 +223,8 @@ class Connection {
       if (msg.setupComplete) { this.ready = true; this.on.ready?.(this); }
       if (msg.goAway) this.leaving = true; // Google is about to close this session
       const content = msg.serverContent;
-      if (content?.interimInputTranscription) this.guess(content.interimInputTranscription.text || '');
-      if (content?.inputTranscription?.text) this.confirm(content.inputTranscription.text.trim());
+      if (content?.interimInputTranscription) this.guess(spaced(content.interimInputTranscription.text || ''));
+      if (content?.inputTranscription?.text) this.confirm(spaced(content.inputTranscription.text.trim()));
     };
     this.ws.onclose = (e) => { this.ready = false; clearTimeout(this.timer); this.on.close?.(this, e); };
     this.timer = setTimeout(() => { if (!this.ready) this.ws.close(); }, 15000);
@@ -203,24 +235,34 @@ class Connection {
   guess(text) {
     const before = this.interim;
     if (before && text.trim() && !goesOn(before, text)) {
-      if (this.steady >= 5 && !/[\n`*]/.test(before)) this.unsure.push({ text: before.trim(), from: this.from });
+      // Sound sent all at once is shown only for a moment.
+      if (this.steady >= (this.burst > 20 ? 2 : 5) && !/[\n`*]/.test(before)) this.unsure.push({ text: before.trim(), from: this.from, grown: this.grown });
       this.steady = 0;
       this.from = this.seconds;
+      this.grown = [];
     }
-    if (!before) { this.steady = 0; this.from = this.seconds; }
+    if (!before) { this.steady = 0; this.from = this.seconds; this.grown = []; }
     this.steady++;
+    const n = countWords(text);
+    if (n > (this.grown.at(-1)?.[0] || 0)) this.grown.push([n, this.seconds]);
     this.interim = text;
     this.on.interim?.(this, this.words());
   }
 
   // Everything heard but not yet confirmed, without words that the last sentence repeats.
-  words() {
-    return [...this.unsure.map((u) => u.text).filter((t) => !within(t, this.interim)), this.interim.trim()].join(' ').trim();
+  heard() {
+    const list = this.unsure.filter((u) => !within(u.text, this.interim));
+    if (this.interim.trim()) list.push({ text: this.interim.trim(), from: this.from, grown: this.grown });
+    return list;
   }
 
+  words() { return this.heard().map((h) => h.text).join(' ').trim(); }
+
   confirm(text) {
-    for (const u of this.unsure.splice(0)) if (!within(u.text, text)) this.on.final?.(this, u.text, this.seconds - u.from);
-    this.on.final?.(this, text, this.interim ? this.seconds - this.from : undefined);
+    const shown = this.unsure.splice(0).filter((u) => within(u.text, text) || this.on.final?.(this, u.text, this.seconds - u.from));
+    if (this.interim) shown.push({ text: this.interim, from: this.from, grown: this.grown });
+    const from = shown[0]?.from;
+    this.on.final?.(this, text, from == null ? undefined : this.seconds - from, shown.length ? timesOf(text, shown).map((s) => this.seconds - s) : null);
     this.interim = '';
     // The next sentence may have begun already, so the last two seconds stay. Sound that was sent all at
     // once is still being worked through: only as much is let go as these words can have taken (at least
@@ -285,6 +327,8 @@ export class LiveCapture extends EventTarget {
     this.trimNext = false;
     this.replayed = null; // when sound was last sent again
     this.pending = null; // words shown when a connection broke, until its sound is heard again
+    this.written = []; // the sentences of the last minutes with their times
+    this.echo = []; // those of them whose sound was sent again after a break
     this.segmentStart = null;
     this.retries = 0;
     this.overlapLeft = 0;
@@ -461,11 +505,12 @@ export class LiveCapture extends EventTarget {
         if (text && this.segmentStart == null) this.segmentStart = this.elapsed;
         if (c === this.current && !this.draining) this.emit('interim', { text });
       },
-      final: (c, text, ago) => {
+      final: (c, text, ago, each) => {
         this.wordless = this.renewed = this.quiet = 0;
         this.diag.words += text.split(/\s+/).filter(Boolean).length;
-        const at = ago == null ? null : Math.max(0, this.elapsed - this.queue.length / 10 - ago);
-        if (this.draining && c !== this.draining) this.held.push([text, at]); else this.addSegment(text, at);
+        const when = (s) => (s == null ? null : Math.max(0, this.elapsed - this.queue.length / 10 - s));
+        const all = [text, when(ago), each?.map(when)];
+        if (this.draining && c !== this.draining) this.held.push(all); else this.addSegment(...all);
       },
       message: (c, msg) => {
         this.diag.messages++;
@@ -497,93 +542,139 @@ export class LiveCapture extends EventTarget {
   // After a break the last sound is sent again, so a sentence can arrive twice: unconfirmed before the break,
   // and once more after it. The unconfirmed ones wait in pending.parts, each until it has come back. The new
   // copy is written when it is whole; when only a part of it comes, the old one is. Nothing is dropped unless
-  // its words are in what is written. Returns what to write now, or null to wait.
-  settle(text, at) {
+  // its words are in what is written. Returns what to write now, each with its time.
+  settle(now, at) {
     const p = this.pending;
-    if (!p) return { texts: [text], at };
-    const all = p.parts.join(' ');
-    // Other scripts cannot be compared, so there enough words of the same sound are the proof.
-    if (/[^\u0900-\u0d7f\p{Script=Latin}\P{L}]/u.test(all + text)) {
-      const enough = within(all, text) || (p.full && wordList(text).length >= wordList(all).length * 0.6);
-      const old = enough ? [] : this.unsettled();
-      this.pending = null;
-      return { texts: [...old, text], at: p.at };
-    }
+    if (!p) return [[now, at]];
     const write = [];
-    for (const now of sentences(text)) {
-      if (!p.parts.length) { write.push(now); continue; }
-      if (p.got && saidAgain(now, p.parts[0])) { // the next piece of the one that is coming back
-        p.got = joined(p.got, now);
-        if (isWhole(p.parts[0], p.got) && share(p.parts[0], p.got) === 1) { write.push(fromStart(p.parts[0], p.got) ? p.got : p.parts[0]); p.parts.shift(); p.got = ''; }
-        continue;
-      }
-      const scores = p.parts.map((old) => alike(old, now)), best = Math.max(...scores);
-      if (!best) {
-        if (wordList(now).length <= 3 && share(now, `${this.recentText} ${all}`) === 1) continue; // a crumb
-        write.push(...this.unsettled(), now);
-        p.parts = [];
-        continue;
-      }
-      const k = scores.indexOf(best), old = p.parts[k];
-      if (k) { write.push(...this.unsettled(k)); p.parts.splice(0, k); p.got = ''; }
-      if (p.got) write.push(...this.unsettled(1).slice(1)); // a different first piece of it, never the same words
-      p.got = '';
-      if (!isWhole(old, now)) { p.got = now; continue; }
-      // A copy that starts in the middle can begin with a wrong number, so its first words come from the old one.
-      const more = fromStart(old, now) ? now : removeRepeat(old, now);
-      write.push(more === now && !fromStart(old, now) ? (saidAgain(wordList(now).slice(1).join(' '), old) ? old : `${old} ${now}`) : more === now ? now : `${old} ${more}`.trim());
-      p.parts.shift();
+    if (p.got && saidAgain(now, p.parts[0])) { // the next piece of the one that is coming back
+      p.got = joined(p.got, now);
+      if (isWhole(p.parts[0], p.got) && share(p.parts[0], p.got) === 1) { write.push([fromStart(p.parts[0], p.got) ? p.got : p.parts[0], p.when.get(p.parts[0])]); p.parts.shift(); p.got = ''; }
+      if (!p.parts.length) this.pending = null;
+      return write;
     }
+    const scores = p.parts.map((old) => this.match(old, now, at, p.when.get(old))), best = Math.max(...scores);
+    if (!best) {
+      if (wordList(now).length <= 3 && share(now, `${this.recentText} ${p.parts.join(' ')}`) === 1) return write; // a crumb
+      // Several are waiting and this is still the old sound: perhaps one of them, badly heard. The next
+      // sentence tells.
+      if (this.oldSound(at) && p.parts.length > 1 && !p.odd) { p.odd = [now, at]; return write; }
+      write.push(...this.unsettled(), ...(p.odd ? [p.odd] : []), [now, at]);
+      this.pending = null;
+      return write;
+    }
+    const k = scores.indexOf(best), old = p.parts[k];
+    write.push(...this.unsettled(k), ...(p.odd ? [p.odd] : []));
+    p.odd = null;
+    if (k) { p.parts.splice(0, k); p.got = ''; }
+    if (p.got) write.push(...this.unsettled(1).slice(1)); // a different first piece of it, never the same words
+    p.got = '';
+    // The last words may be heard differently: from the old sound, with nearly all words the same, it is whole.
+    if (!isWhole(old, now) && !(finished(now) && this.oldSound(at) && Math.min(share(now, old), share(old, now)) >= 0.7)) { p.got = now; return write; }
+    // A copy that starts in the middle can begin with a wrong number, so its first words come from the old one.
+    const more = fromStart(old, now) ? now : removeRepeat(old, now);
+    let whole = more === now ? now : `${old} ${more}`.trim();
+    if (more === now && !fromStart(old, now)) whole = saidAgain(wordList(now).slice(1).join(' '), old) ? old : `${old} ${now}`;
+    if (!/[.?!।]\s/.test(old) && saidAgain(now, old) && wordList(now).length < wordList(old).length) whole = old; // its first words are missing
+    write.push([whole, p.when.get(old)]);
+    p.parts.shift();
     if (!p.parts.length) this.pending = null;
-    if (!write.length) return null;
-    const ready = { texts: write, at: p.at };
-    p.at = at ?? this.elapsed;
-    return ready;
+    return write;
   }
 
-  // The waiting sentences as they stand. What came back of the first one is added if it says anything else.
+  // The waiting sentences as they stand, with their times. What came back of the first one is added if it
+  // says anything else.
   unsettled(count = Infinity) {
-    const { parts, got } = this.pending;
+    const { parts, got, when } = this.pending;
+    if (!count) return [];
     const extra = got && !saidAgain(wordList(got).slice(1).join(' '), parts[0]) ? [got] : [];
-    return [parts[0], ...extra, ...parts.slice(1)].slice(0, count + extra.length);
+    return [parts[0], ...extra, ...parts.slice(1)].slice(0, count + extra.length).map((text) => [text, when.get(text) ?? when.get(parts[0])]);
   }
 
   keepPending() {
     const p = this.pending;
     if (!p) return;
-    const texts = this.unsettled();
+    const list = [...(p.parts.length ? this.unsettled() : []), ...(p.odd ? [p.odd] : [])];
     this.pending = null;
-    for (const text of texts) {
-      this.recentText = `${this.recentText} ${text}`.slice(-300);
-      this.emit('segment', { t: p.at ?? this.elapsed, text });
-    }
+    list.forEach(([text, t]) => this.write(text, t));
   }
 
-  // Google broke off: these words were heard but not confirmed.
-  waitFor(text, at, full) {
-    const p = this.pending || { parts: [], at, got: '', full: true };
-    const before = p.parts.length; // sentences heard one after the other are never the same one
-    for (const now of sentences(text)) {
-      const scores = p.parts.slice(0, before).map((old) => alike(old, now)), best = Math.max(0, ...scores);
+  // each: the sentences of the text with their own times.
+  write(text, t, each) {
+    t ??= this.elapsed;
+    this.recentText = `${this.recentText} ${text}`.slice(-300);
+    for (const [one, own] of each || sentences(text).map((s) => [s, t])) {
+      const item = { text: one, t: own ?? t };
+      this.written.push(item);
+      if (this.replayed != null && item.t <= this.replayed) this.echo.push(item);
+    }
+    while (this.written.length > 200) this.written.shift();
+    this.last = Math.max(this.last || 0, Math.min(t, this.elapsed)); // on the screen the time never goes back
+    this.emit('segment', { t: this.last, text });
+  }
+
+  // Was this sound sent before the last break too? Words are shown a few seconds after their sound.
+  oldSound(at) {
+    if (this.replayed == null) return false;
+    return at == null ? this.elapsed - this.replayed < 20 : at <= this.replayed + 8;
+  }
+
+  // Two hearings of one sentence? When it is the old sound and the same moment of it, even the first word may
+  // differ. At another moment "Asha will send..." and "Ravi will send..." are two. t: when the old one was said.
+  match(old, now, at, t) {
+    const sure = alike(old, now);
+    if (sure || at == null || t == null || this.replayed == null || at > this.replayed + 8 || at < t - NEAR[0] || at > t + NEAR[1] || otherNumbers(old, now)) return sure;
+    const x = share(now, old), y = share(old, now);
+    return wordList(now).length > 3 && x >= 0.6 && y >= 0.6 ? (x + y) / 2 : 0;
+  }
+
+  // Is this a sentence that was already written, heard once more after a break? They come back in the same
+  // order, so what lies before the one found is done with; a teacher's own repetition later is kept.
+  // Returns false, true, or the words of it that are new.
+  heardBefore(now, at, look = false) {
+    if (!this.echo.length || this.elapsed - this.replayed > 60) return false;
+    const n = wordList(now).length, again = this.oldSound(at);
+    const found = (test) => this.echo.findIndex((old, i) => (again || i < 2) && test(old.text, i, old.t));
+    const k = n <= 3 ? (again ? this.echo.slice(0, 3).findIndex(({ text: old }) => ` ${wordList(old).join(' ')} `.includes(` ${wordList(now).join(' ')} `)) : -1)
+      : [found((old) => saidAgain(now, old)), found((old, i, t) => (again || this.echoing) && this.match(old, now, at, t) > 0 && share(now, old) >= (i < 2 ? 0.6 : 0.7))].find((i) => i >= 0) ?? -1;
+    if (k < 0) { if (!look) this.echoing = false; return false; }
+    const old = this.echo[k].text;
+    if (!look && n > 3) { this.echo.splice(0, k + (isWhole(old, now) ? 1 : 0)); this.echoing = true; }
+    // Only the first half was written: the rest is new. It goes on in the same place, or the whole is written.
+    if (!finished(old) && n > wordList(old).length + 1 && !saidAgain(now, old)) return !this.pending && this.written.at(-1)?.text === old ? removeRepeat(old, now) : now;
+    return true;
+  }
+
+  // Google broke off: these sentences were heard but not confirmed. list: each with its time.
+  waitFor(list, full) {
+    const p = this.pending || { parts: [], when: new Map(), got: '', full: true };
+    const before = p.parts.slice(); // sentences heard one after the other are never the same one
+    for (const [now, t] of list) {
+      const scores = before.map((old) => this.match(old, now, t, p.when.get(old))), best = Math.max(0, ...scores);
+      const add = () => { // in the order they were said
+        const k = p.parts.findIndex((old, i) => p.when.get(old) > t && !(p.got && !i));
+        p.when.set(now, t);
+        p.parts.splice(k < 0 ? p.parts.length : k, 0, now);
+      };
       if (!best) {
         if (p.parts.length && wordList(now).length <= 3 && share(now, `${this.recentText} ${p.parts.join(' ')}`) === 1) continue;
-        p.parts.push(now);
+        if (this.heardBefore(now, t, true) === true) continue;
+        add();
         continue;
       }
-      const k = scores.indexOf(best), old = p.parts[k]; // the fuller of the two waits on
-      if (isWhole(old, now) && fromStart(old, now) && (!finished(old) || (finished(now) && share(old, now) >= 0.9))) p.parts[k] = now;
-      else if (!saidAgain(now, old)) p.parts.push(now);
+      const old = before[scores.indexOf(best)], k = p.parts.indexOf(old); // the fuller of the two waits on
+      if (isWhole(old, now) && fromStart(old, now) && (!finished(old) || (finished(now) && share(old, now) >= 0.9))) { p.when.set(now, p.when.get(old)); if (k >= 0) p.parts[k] = now; else add(); }
+      else if (!saidAgain(now, old) && !(this.oldSound(t) && Math.min(share(now, old), share(old, now)) >= 0.6)) add();
     }
     p.full = p.full && full;
     this.pending = p.parts.length ? p : null;
   }
 
-  addSegment(text, at = null) {
+  // times: when each sentence of the text began, if known.
+  addSegment(text, at = null, times = null) {
     // After a break, a few words that end the last sentence can come back on their own.
     if (this.replayed != null && this.elapsed - this.replayed < 20 && wordList(text).length <= 6
       && ` ${wordList(this.recentText).join(' ')} `.includes(` ${wordList(text).join(' ')} `)) return;
-    // A longer sentence that was already written can come back whole.
-    if (this.replayed != null && this.elapsed - this.replayed < 30 && wordList(text).length > 6 && saidAgain(text, this.recentText)) return;
     // What comes back first can be the end of the sentence before the unfinished one, usually misheard,
     // because the sound sent again starts two seconds early. The unfinished one goes on waiting.
     const first = this.firstBack;
@@ -592,43 +683,82 @@ export class LiveCapture extends EventTarget {
     // The same with a few more words: "and 50 rupees for each visit" after "350 rupees for each visit".
     if (first && this.pending && wordList(text).length <= 6 && !saidAgain(text, this.pending.parts.join(' '))
       && wordList(text).slice(-3).join(' ') === wordList(this.recentText).slice(-3).join(' ')) return;
-    const ready = this.settle(text, at);
-    if (!ready) return;
-    const t = ready.at ?? this.segmentStart ?? this.elapsed;
+    // "the ice. The first price is...": the end of an old sentence in front of a new one.
+    const [, piece, rest] = (first && /^(.{1,60}?)[.?!।]\s+(\S.*)$/su.exec(text)) || [];
+    if (rest && wordList(piece).length <= 6 && this.echo.some((old) => ` ${wordList(old.text).join(' ')}`.endsWith(` ${wordList(piece).join(' ')}`))) text = rest;
+    if (first) text = withoutOldEnd(text, [...this.echo.map((old) => old.text), ...(this.pending?.parts || [])]);
+    const list = sentences(text).map((one, i) => [one, times?.[i] ?? at]);
+    const p = this.pending;
+    if (!p && !this.echo.length) { this.put([[text, at, list]]); return; }
+    // Other scripts cannot be compared, so there enough words of the same sound are the proof.
+    if (p && /[^ऀ-ൿ\p{Script=Latin}\P{L}]/u.test(p.parts.join(' ') + text)) {
+      const all = p.parts.join(' ');
+      const enough = within(all, text) || (p.full && wordList(text).length >= wordList(all).length * 0.6);
+      const old = enough ? [] : this.unsettled();
+      this.pending = null;
+      this.put([...old, ...(p.odd ? [p.odd] : []), [text, enough ? p.when.get(p.parts[0]) : at]]);
+      return;
+    }
+    let fresh = null; // new sentences that follow each other stay one line
+    for (const [one, t] of list) {
+      const waits = this.pending?.parts.some((old) => this.match(old, one, t, this.pending.when.get(old)));
+      // A sentence that was written before the break and only comes back now is left out.
+      const known = !waits && this.heardBefore(one, t);
+      if (known === true) continue;
+      const plainly = !this.pending, write = this.settle(known || one, t);
+      if (plainly && fresh) { fresh[0] += ` ${write[0][0]}`; fresh[2].push(write[0]); }
+      else if (plainly) fresh = [...write[0], [write[0]]];
+      else { this.put(fresh ? [fresh, ...write] : write); fresh = null; }
+    }
+    if (fresh) this.put([fresh]);
+  }
+
+  put(list) {
+    if (!list.length) return;
+    const start = this.segmentStart;
     this.segmentStart = null;
     this.emit('interim', { text: '' });
-    for (let one of ready.texts) {
+    for (let [one, t, each] of list) {
       if (this.trimNext) { one = removeRepeat(this.recentText, one).replace(/^[\s.,;:!?।]+/, ''); this.trimNext = false; }
-      if (!one) continue;
-      this.recentText = `${this.recentText} ${one}`.slice(-300);
-      this.emit('segment', { t, text: one });
+      if (one) this.write(one, t ?? start, each);
     }
   }
 
   onClose(c, event) {
     if (c === this.current && !c.closing && !this.stopped && c.tail?.length) {
       // Google broke off, perhaps in the middle of a sentence: what it had not confirmed goes again.
-      let text = withoutLeftover(c.words(), this.recentText);
-      if (this.pending?.got) text = withoutLeftover(text, this.pending.parts[0]);
-      const at = Math.max(0, this.elapsed - (c.seconds - (c.unsure[0]?.from ?? c.from)));
+      const heard = c.heard(), now = this.elapsed - this.queue.length / 10, first = now - c.tail.length / 10;
+      const list = heard.flatMap((h, i) => {
+        let text = i ? h.text : withoutLeftover(h.text, this.recentText);
+        if (!i && this.pending?.got) text = withoutLeftover(text, this.pending.parts[0]);
+        if (!i) text = withoutOldEnd(text, [...this.written.slice(-10).map((w) => w.text), ...(this.pending?.parts || [])]);
+        const times = text ? timesOf(text, [h]) : [];
+        return sentences(text).map((one, k) => [one, Math.max(0, now - (c.seconds - times[k]))]);
+      });
       c.interim = '';
       c.unsure = [];
-      if (text) this.waitFor(text, at, c.tail.length < 400);
+      if (list.length) this.waitFor(list, c.tail.length < 400);
+      // Only the last 40 seconds are kept to be sent again. What was said before them cannot come back.
+      const p = this.pending;
+      while (p?.parts.length && p.when.get(p.parts[0]) < first) { this.unsettled(1).forEach(([one, t]) => this.write(one, t)); p.parts.shift(); p.got = ''; }
+      if (p && !p.parts.length) this.keepPending();
+      this.echo = this.written.filter((w) => w.t >= first - 12);
+      this.echoing = false;
       this.queue.unshift(...c.tail.splice(0));
       this.trimNext = true;
       this.replayed = this.elapsed;
       this.firstBack = true;
     }
     if (c.interim || c.unsure?.length) { // words heard but never confirmed
-      const text = c.words ? c.words() : c.interim;
+      const heard = c.heard ? c.heard() : [{ text: c.interim }];
       c.interim = '';
       if (c.unsure) c.unsure = [];
-      c.on.final(c, text);
+      heard.forEach((h) => c.on.final(c, h.text, h.from == null ? undefined : c.seconds - h.from));
     }
     if (c === this.draining) {
       this.draining = null;
       if (this.overlapped) this.trimNext = true;
-      this.held.splice(0).forEach(([text, at]) => this.addSegment(text, at));
+      this.held.splice(0).forEach((all) => this.addSegment(...all));
       if (this.stopped && !this.current) this.ended();
       return;
     }

@@ -1893,16 +1893,19 @@ function route() {
 }
 
 async function recoverInterrupted() {
+  let found = 0;
   const held = new Set(((await navigator.locks?.query())?.held || []).map((l) => l.name));
   for (const note of await store.listNotes()) {
     if (note.backup && note.status === 'new') { settleRedo(note); await store.putNote(note); }
-    if (note.status !== 'recording' || held.has(`recording-${note.id}`)) continue;
+    if (note.status !== 'recording' || live?.note.id === note.id || held.has(`recording-${note.id}`)) continue;
+    found++;
     note.status = note.segments.length ? 'transcribed' : 'new';
     note.error = `These notes stopped because the ${inExtension ? 'panel' : 'page'} was closed. Everything up to the last few seconds is saved.${note.segments.length ? ' Press Continue to write the notes.' : ''}`;
     await store.putNote(note);
     saveCopy(await loadNote(note.id));
     toast('Notes that were interrupted are saved in the Library.');
   }
+  return found;
 }
 
 addEventListener('beforeunload', (e) => { if (live || dictationSession?.running || interpreting() || jobs.size || waitingCopies.size) e.preventDefault(); });
@@ -1921,7 +1924,13 @@ async function resumeOffline() {
   }
 }
 addEventListener('online', () => setTimeout(() => resumeOffline().catch(() => {}), 3000));
-await recoverInterrupted().catch((e) => toast(`Notes cannot be saved in this browser: ${explain(e)}`));
+// On a slow computer the browser can take ten seconds to say what other tabs are doing. The page does not wait
+// for that; notes found later are shown then.
+let started = false;
+const recovering = recoverInterrupted().then((found) => { if (found && started && ['', '#new', '#library'].includes(location.hash)) route(); })
+  .catch((e) => toast(`Notes cannot be saved in this browser: ${explain(e)}`));
+await Promise.race([recovering, new Promise((r) => setTimeout(r, 1000))]);
+started = true;
 navigator.storage?.persist?.().catch(() => {}); // asks the browser not to clear notes when space runs low
 // Never hold up the start for more than a moment.
 await Promise.race([restoreKey('silent').catch(() => {}), new Promise((r) => setTimeout(r, 1500))]);
